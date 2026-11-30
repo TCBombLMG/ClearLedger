@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Left folded wallet flap -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M32,45.5 L46,33 L54.2,44.5 C55.6,46.6 55.5,49.4 53.8,51.2 L32,74 Z" />
+
+    <!-- Top-right ledger flap with 3 vertical bars punched out via evenOdd -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M48,33 L74.5,33 C75.8,33 76.4,34.5 75.5,35.4 L66.4,44.5 L54.8,44.5 Z M56.2,36.2 L58.0,36.2 L58.0,44.5 L56.2,44.5 Z M59.8,36.2 L61.6,36.2 L61.6,44.5 L59.8,44.5 Z M63.4,36.2 L65.2,36.2 L65.2,44.5 L63.4,44.5 Z" />
+
+    <!-- Bottom-right card with checkmark punched out via evenOdd -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M57.6,46.8 L72.5,46.8 A3.5,3.5 0 0,1 76,50.3 L76,71.5 A3.5,3.5 0 0,1 72.5,75 L34.4,75 L56.2,52.2 C57.6,50.6 58.1,48.5 57.6,46.8 Z M56.0,62.5 L61.5,68.0 L71.5,57.5 L69.4,55.4 L61.5,63.8 L58.1,60.4 Z" />
+
+</vector>
