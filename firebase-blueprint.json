@@ -1,0 +1,277 @@
+{
+  "entities": {
+    "BudgetCategory": {
+      "title": "BudgetCategory",
+      "description": "A user-defined spending category with a monthly budget limit, icon, and color accent.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the budget category."
+        },
+        "monthlyLimitCents": {
+          "type": "integer",
+          "description": "Monthly spending cap in cents."
+        },
+        "iconKey": {
+          "type": "string",
+          "description": "Icon key identifier for Material symbol rendering."
+        },
+        "colorKey": {
+          "type": "string",
+          "description": "Color token identifier for category accent."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "monthlyLimitCents",
+        "iconKey",
+        "colorKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Metadata for a linked bank account or imported statement source.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "institutionName": {
+          "type": "string",
+          "description": "Bank or financial institution name."
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Account nickname or product name."
+        },
+        "accountMask": {
+          "type": "string",
+          "description": "Last 4 digits mask of the account."
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["CHECKING", "SAVINGS", "CREDIT", "OTHER"],
+          "description": "Type of linked bank account."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["PLAID", "STATEMENT"],
+          "description": "Linking mechanism used to read payments."
+        },
+        "externalAccountId": {
+          "type": "string",
+          "description": "Optional external provider account ID."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest bank payment sync."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "institutionName",
+        "accountName",
+        "accountMask",
+        "accountType",
+        "sourceType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PendingPayment": {
+      "title": "PendingPayment",
+      "description": "An unread bank payment fetched from a linked bank or statement awaiting review and addition to a budget.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Merchant or payee name from the bank feed."
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Payment amount in positive cents."
+        },
+        "paymentDateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the payment date."
+        },
+        "suggestedCategoryId": {
+          "type": "string",
+          "description": "Auto-matched budget category ID."
+        },
+        "bankAccountId": {
+          "type": "string",
+          "description": "Linked bank account document ID."
+        },
+        "bankAccountLabel": {
+          "type": "string",
+          "description": "Human-readable bank account label."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["PLAID", "STATEMENT"],
+          "description": "Origin of the bank payment."
+        },
+        "externalPaymentId": {
+          "type": "string",
+          "description": "External bank transaction identifier for deduplication."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional payment memo or bank description."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "merchant",
+        "amountCents",
+        "paymentDateMillis",
+        "suggestedCategoryId",
+        "bankAccountId",
+        "bankAccountLabel",
+        "sourceType",
+        "externalPaymentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BudgetTransaction": {
+      "title": "BudgetTransaction",
+      "description": "A confirmed payment tracked inside a user's category budget.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Merchant or payee name."
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Transaction amount in positive cents."
+        },
+        "transactionDateMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the transaction date."
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "YYYY-MM bucket for monthly budget tracking."
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Assigned BudgetCategory document ID."
+        },
+        "bankAccountId": {
+          "type": "string",
+          "description": "Linked bank account ID or empty for manual entries."
+        },
+        "bankAccountLabel": {
+          "type": "string",
+          "description": "Bank account display label or Manual Entry."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["PLAID", "STATEMENT", "MANUAL"],
+          "description": "How this transaction was added."
+        },
+        "externalPaymentId": {
+          "type": "string",
+          "description": "External bank transaction ID when linked."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional transaction note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "merchant",
+        "amountCents",
+        "transactionDateMillis",
+        "monthKey",
+        "categoryId",
+        "bankAccountId",
+        "bankAccountLabel",
+        "sourceType",
+        "externalPaymentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/BudgetCategory" },
+      "description": "User's personal budget categories and monthly spending limits."
+    },
+    "/users/{userId}/bankAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "User's linked bank accounts and statement sources."
+    },
+    "/users/{userId}/pendingPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PendingPayment" },
+      "description": "Payments read from linked banks awaiting user review and addition to budgets."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/BudgetTransaction" },
+      "description": "Confirmed payments tracked against the user's monthly category budgets."
+    }
+  }
+}

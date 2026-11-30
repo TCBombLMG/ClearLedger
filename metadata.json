@@ -1,0 +1,6 @@
+{
+  "name": "ClearLedger",
+  "description": "Material You budgeting app with bank payment linking, transaction import, and category budget tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

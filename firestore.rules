@@ -1,0 +1,156 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidCategory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.monthlyLimitCents is int && data.monthlyLimitCents > 0 && data.monthlyLimitCents <= 1000000000 &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 32 &&
+             data.colorKey is string && data.colorKey.size() >= 1 && data.colorKey.size() <= 24 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBankAccount(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.institutionName is string && data.institutionName.size() >= 1 && data.institutionName.size() <= 80 &&
+             data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 80 &&
+             data.accountMask is string && data.accountMask.size() <= 10 &&
+             data.accountType in ['CHECKING', 'SAVINGS', 'CREDIT', 'OTHER'] &&
+             data.sourceType in ['PLAID', 'STATEMENT'] &&
+             (!('externalAccountId' in data) || (data.externalAccountId is string && data.externalAccountId.size() <= 120)) &&
+             (!('lastSyncedAt' in data) || isValidTimestamp(data.lastSyncedAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPendingPayment(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.merchant is string && data.merchant.size() >= 1 && data.merchant.size() <= 120 &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000 &&
+             data.paymentDateMillis is int && data.paymentDateMillis > 0 &&
+             data.suggestedCategoryId is string && data.suggestedCategoryId.size() <= 128 &&
+             data.bankAccountId is string && data.bankAccountId.size() <= 128 &&
+             data.bankAccountLabel is string && data.bankAccountLabel.size() <= 80 &&
+             data.sourceType in ['PLAID', 'STATEMENT'] &&
+             data.externalPaymentId is string && data.externalPaymentId.size() <= 160 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.merchant is string && data.merchant.size() >= 1 && data.merchant.size() <= 120 &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000 &&
+             data.transactionDateMillis is int && data.transactionDateMillis > 0 &&
+             data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$') &&
+             data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128 &&
+             data.bankAccountId is string && data.bankAccountId.size() <= 128 &&
+             data.bankAccountLabel is string && data.bankAccountLabel.size() <= 80 &&
+             data.sourceType in ['PLAID', 'STATEMENT', 'MANUAL'] &&
+             data.externalPaymentId is string && data.externalPaymentId.size() <= 160 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/categories/{categoryId} {
+      allow get: if isOwner(userId) && isValidId(categoryId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(categoryId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'monthlyLimitCents', 'iconKey', 'colorKey', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'monthlyLimitCents', 'iconKey', 'colorKey', 'createdAt', 'updatedAt']) &&
+                       isValidCategory(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(categoryId) &&
+                       isValidCategory(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'monthlyLimitCents', 'iconKey', 'colorKey', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(categoryId);
+    }
+
+    match /users/{userId}/bankAccounts/{accountId} {
+      allow get: if isOwner(userId) && isValidId(accountId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(accountId) &&
+                       incoming().keys().hasAll(['userId', 'institutionName', 'accountName', 'accountMask', 'accountType', 'sourceType', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'institutionName', 'accountName', 'accountMask', 'accountType', 'sourceType', 'externalAccountId', 'lastSyncedAt', 'createdAt', 'updatedAt']) &&
+                       isValidBankAccount(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(accountId) &&
+                       isValidBankAccount(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['institutionName', 'accountName', 'accountMask', 'accountType', 'lastSyncedAt', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(accountId);
+    }
+
+    match /users/{userId}/pendingPayments/{paymentId} {
+      allow get: if isOwner(userId) && isValidId(paymentId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(paymentId) &&
+                       incoming().keys().hasAll(['userId', 'merchant', 'amountCents', 'paymentDateMillis', 'suggestedCategoryId', 'bankAccountId', 'bankAccountLabel', 'sourceType', 'externalPaymentId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'merchant', 'amountCents', 'paymentDateMillis', 'suggestedCategoryId', 'bankAccountId', 'bankAccountLabel', 'sourceType', 'externalPaymentId', 'note', 'createdAt', 'updatedAt']) &&
+                       isValidPendingPayment(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(paymentId) &&
+                       isValidPendingPayment(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['suggestedCategoryId', 'note', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(paymentId);
+    }
+
+    match /users/{userId}/transactions/{transactionId} {
+      allow get: if isOwner(userId) && isValidId(transactionId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(transactionId) &&
+                       incoming().keys().hasAll(['userId', 'merchant', 'amountCents', 'transactionDateMillis', 'monthKey', 'categoryId', 'bankAccountId', 'bankAccountLabel', 'sourceType', 'externalPaymentId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'merchant', 'amountCents', 'transactionDateMillis', 'monthKey', 'categoryId', 'bankAccountId', 'bankAccountLabel', 'sourceType', 'externalPaymentId', 'note', 'createdAt', 'updatedAt']) &&
+                       isValidTransaction(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(transactionId) &&
+                       isValidTransaction(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['merchant', 'amountCents', 'transactionDateMillis', 'monthKey', 'categoryId', 'note', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(transactionId);
+    }
+  }
+}
