@@ -33,13 +33,13 @@ object BudgetCoachSanitizer {
         if (overview == null) {
             return "No category budgets configured yet (no figures shared)."
         }
-        val monthLabel = FormatUtils.formatMonthLabel(overview.monthKey)
+        val monthLabel = overview.periodLabel
         if (overview.categoryProgress.isEmpty()) {
-            return "Month: $monthLabel\nNo categories configured yet (0 categories, £0.00 tracked)."
+            return "Budget Period: $monthLabel\nNo categories configured yet (0 categories, £0.00 tracked)."
         }
 
         return buildString {
-            appendLine("Month: $monthLabel")
+            appendLine("Budget Period: $monthLabel")
             appendLine(
                 "Overall: spent ${FormatUtils.formatCents(overview.totalSpentCents)} of " +
                     "${FormatUtils.formatCents(overview.totalBudgetCents)} total budget " +

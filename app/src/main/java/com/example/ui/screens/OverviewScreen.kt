@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BudgetCategory
+import com.example.data.model.BudgetCycleUtils
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
@@ -83,6 +85,7 @@ fun OverviewScreen(
     onAddStarterCategories: () -> Unit,
     onAddManualPayment: () -> Unit,
     onEditTransaction: (BudgetTransaction) -> Unit,
+    onOpenResetSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     when (overviewState) {
@@ -114,14 +117,17 @@ fun OverviewScreen(
             ) {
                 item {
                     MonthSelectorRow(
-                        monthKey = overview.monthKey,
+                        periodLabel = overview.periodLabel,
                         onPrevious = { onShiftMonth(-1) },
                         onNext = { onShiftMonth(1) }
                     )
                 }
 
                 item {
-                    MonthlyHeroCard(overview = overview)
+                    MonthlyHeroCard(
+                        overview = overview,
+                        onOpenResetSettings = onOpenResetSettings
+                    )
                 }
 
                 item {
@@ -252,7 +258,7 @@ fun OverviewScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = "No payments tracked for ${FormatUtils.formatMonthLabel(overview.monthKey)}",
+                                    text = "No payments tracked for ${overview.periodLabel}",
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Spacer(Modifier.height(6.dp))
@@ -294,7 +300,7 @@ fun OverviewScreen(
 
 @Composable
 private fun MonthSelectorRow(
-    monthKey: String,
+    periodLabel: String,
     onPrevious: () -> Unit,
     onNext: () -> Unit
 ) {
@@ -315,9 +321,11 @@ private fun MonthSelectorRow(
             )
         }
         Text(
-            text = FormatUtils.formatMonthLabel(monthKey),
+            text = periodLabel,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         IconButton(
             onClick = onNext,
@@ -334,7 +342,10 @@ private fun MonthSelectorRow(
 }
 
 @Composable
-private fun MonthlyHeroCard(overview: BudgetOverview) {
+private fun MonthlyHeroCard(
+    overview: BudgetOverview,
+    onOpenResetSettings: () -> Unit
+) {
     val clampedRatio = overview.overallRatio.coerceIn(0f, 1f)
     val animatedRatio by animateFloatAsState(
         targetValue = clampedRatio,
@@ -430,21 +441,58 @@ private fun MonthlyHeroCard(overview: BudgetOverview) {
                     strokeCap = StrokeCap.Round
                 )
 
-                if (overview.totalIncomeCents > 0L) {
-                    Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (overview.totalIncomeCents > 0L) {
+                        Surface(
+                            color = CategoryColor.EMERALD.container.copy(alpha = 0.9f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "+${FormatUtils.formatCents(overview.totalIncomeCents)} money in",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = CategoryColor.EMERALD.accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+
                     Surface(
-                        color = CategoryColor.EMERALD.container.copy(alpha = 0.9f),
-                        shape = CircleShape
+                        onClick = onOpenResetSettings,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("overview_reset_day_button")
                     ) {
-                        Text(
-                            text = "+${FormatUtils.formatCents(overview.totalIncomeCents)} money paid into bank",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = CategoryColor.EMERALD.accent,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            val daysNote = overview.daysUntilReset?.let { " • ${it}d left" }.orEmpty()
+                            Text(
+                                text = "${BudgetCycleUtils.shortResetBadge(overview.resetDay)}$daysNote",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }

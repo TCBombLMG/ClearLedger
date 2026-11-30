@@ -4,10 +4,13 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.BudgetCoachSanitizer
+import com.example.data.local.BudgetPreferencesSource
+import com.example.data.local.InMemoryBudgetPreferences
 import com.example.data.model.AccountType
 import com.example.data.model.BankAccount
 import com.example.data.model.BankSourceType
 import com.example.data.model.BudgetCategory
+import com.example.data.model.BudgetCycleUtils
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
@@ -55,7 +58,11 @@ data class BudgetOverview(
     val categoryProgress: List<CategoryBudgetProgress>,
     val monthTransactions: List<BudgetTransaction>,
     val pendingPaymentsCount: Int,
-    val pendingPaymentsTotalCents: Long
+    val pendingPaymentsTotalCents: Long,
+    val resetDay: Int = BudgetCycleUtils.DEFAULT_RESET_DAY,
+    val periodLabel: String = FormatUtils.formatMonthLabel(monthKey),
+    val nextResetDateLabel: String = BudgetCycleUtils.formatNextResetDate(monthKey, resetDay),
+    val daysUntilReset: Int? = BudgetCycleUtils.daysUntilReset(monthKey, resetDay)
 ) {
     val remainingCents: Long get() = totalBudgetCents - totalSpentCents
     val overallRatio: Float
@@ -78,7 +85,8 @@ sealed interface CoachUiState {
 }
 
 class BudgetViewModel(
-    private val repository: BudgetRepository
+    private val repository: BudgetRepository,
+    private val preferencesSource: BudgetPreferencesSource = InMemoryBudgetPreferences()
 ) : ViewModel() {
 
     private val coachModel by lazy {
@@ -95,8 +103,30 @@ class BudgetViewModel(
         )
     }
 
-    private val _selectedMonthKey = MutableStateFlow(FormatUtils.currentMonthKey())
-    val selectedMonthKey: StateFlow<String> = _selectedMonthKey.asStateFlow()
+    val budgetResetDay: StateFlow<Int> = preferencesSource.budgetResetDay
+        .map { BudgetCycleUtils.clampResetDay(it) }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            emit(BudgetCycleUtils.DEFAULT_RESET_DAY)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = BudgetCycleUtils.DEFAULT_RESET_DAY
+        )
+
+    private val _selectedCycleOffset = MutableStateFlow(0)
+    val selectedMonthKey: StateFlow<String> = combine(
+        budgetResetDay,
+        _selectedCycleOffset
+    ) { resetDay, offset ->
+        val currentCycleKey = BudgetCycleUtils.currentCycleKey(resetDay)
+        FormatUtils.shiftMonthKey(currentCycleKey, offset)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = FormatUtils.currentMonthKey()
+    )
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
@@ -129,18 +159,23 @@ class BudgetViewModel(
         repository.observeTransactions().asUiState("Failed to load transactions")
 
     val overviewState: StateFlow<UiState<BudgetOverview>> = combine(
-        _selectedMonthKey,
+        budgetResetDay,
+        _selectedCycleOffset,
         categoriesState,
         transactionsState,
         pendingPaymentsState
-    ) { monthKey, catState, txnState, pendingState ->
+    ) { resetDay, cycleOffset, catState, txnState, pendingState ->
         when {
             catState is UiState.Error -> UiState.Error(catState.message)
             txnState is UiState.Error -> UiState.Error(txnState.message)
             pendingState is UiState.Error -> UiState.Error(pendingState.message)
             catState is UiState.Success && txnState is UiState.Success && pendingState is UiState.Success -> {
+                val baseCycleKey = BudgetCycleUtils.currentCycleKey(resetDay)
+                val cycleKey = FormatUtils.shiftMonthKey(baseCycleKey, cycleOffset)
                 val categories = catState.data
-                val monthTransactions = txnState.data.filter { it.monthKey == monthKey }
+                val monthTransactions = txnState.data.filter {
+                    BudgetCycleUtils.cycleKeyForMillis(it.transactionDateMillis, resetDay) == cycleKey
+                }
                 val monthExpenses = monthTransactions.filter { it.resolvedDirection == PaymentDirection.OUTGOING }
                 val monthIncome = monthTransactions.filter { it.resolvedDirection == PaymentDirection.INCOMING }
                 val spentByCategory = monthExpenses.groupBy { it.categoryId }
@@ -159,14 +194,18 @@ class BudgetViewModel(
                 val pending = pendingState.data
                 UiState.Success(
                     BudgetOverview(
-                        monthKey = monthKey,
+                        monthKey = cycleKey,
                         totalBudgetCents = totalBudget,
                         totalSpentCents = totalSpent,
                         totalIncomeCents = totalIncome,
                         categoryProgress = progress,
                         monthTransactions = monthTransactions,
                         pendingPaymentsCount = pending.size,
-                        pendingPaymentsTotalCents = pending.sumOf { it.amountCents }
+                        pendingPaymentsTotalCents = pending.sumOf { it.amountCents },
+                        resetDay = resetDay,
+                        periodLabel = BudgetCycleUtils.formatPeriodLabel(cycleKey, resetDay),
+                        nextResetDateLabel = BudgetCycleUtils.formatNextResetDate(cycleKey, resetDay),
+                        daysUntilReset = BudgetCycleUtils.daysUntilReset(cycleKey, resetDay)
                     )
                 )
             }
@@ -208,7 +247,26 @@ class BudgetViewModel(
     }
 
     fun shiftMonth(deltaMonths: Int) {
-        _selectedMonthKey.value = FormatUtils.shiftMonthKey(_selectedMonthKey.value, deltaMonths)
+        _selectedCycleOffset.value += deltaMonths
+    }
+
+    fun updateBudgetResetDay(day: Int) {
+        val clamped = BudgetCycleUtils.clampResetDay(day)
+        viewModelScope.launch {
+            runCatching {
+                preferencesSource.setBudgetResetDay(clamped)
+            }.fold(
+                onSuccess = {
+                    _selectedCycleOffset.value = 0
+                    val summary = if (clamped == 31) "the last day of each month" else "the ${BudgetCycleUtils.formatOrdinal(clamped)} of each month"
+                    _statusBanner.value = "Monthly budget now resets on $summary"
+                },
+                onFailure = { error ->
+                    if (error is CancellationException) throw error
+                    _statusBanner.value = error.localizedMessage ?: "Could not save reset day"
+                }
+            )
+        }
     }
 
     fun createCategory(name: String, limitCents: Long, icon: CategoryIcon, color: CategoryColor) {

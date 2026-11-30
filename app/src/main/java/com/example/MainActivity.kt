@@ -30,11 +30,13 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PieChart
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -47,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.local.DataStoreBudgetPreferences
 import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.UiState
@@ -73,6 +77,7 @@ import com.example.data.repository.BudgetRepository
 import com.example.security.configureAppCheck
 import com.example.ui.components.AddOrEditCategorySheet
 import com.example.ui.components.AddOrEditTransactionSheet
+import com.example.ui.components.BudgetResetSettingSheet
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.BankSyncScreen
 import com.example.ui.screens.CategoriesScreen
@@ -164,7 +169,10 @@ fun ClearLedgerMainShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                BudgetViewModel(repository = BudgetRepository(app))
+                BudgetViewModel(
+                    repository = BudgetRepository(app),
+                    preferencesSource = DataStoreBudgetPreferences(app)
+                )
             }
         }
     )
@@ -174,6 +182,7 @@ fun ClearLedgerMainShell(
     val pendingPaymentsState by budgetViewModel.pendingPaymentsState.collectAsStateWithLifecycle()
     val transactionsState by budgetViewModel.transactionsState.collectAsStateWithLifecycle()
     val overviewState by budgetViewModel.overviewState.collectAsStateWithLifecycle()
+    val budgetResetDay by budgetViewModel.budgetResetDay.collectAsStateWithLifecycle()
     val sharedIncomingText by budgetViewModel.sharedIncomingText.collectAsStateWithLifecycle()
     val isBusy by budgetViewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by budgetViewModel.statusBanner.collectAsStateWithLifecycle()
@@ -193,6 +202,7 @@ fun ClearLedgerMainShell(
 
     var showCategorySheet by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<BudgetCategory?>(null) }
+    var showResetSettingsSheet by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val snackbarScope = rememberCoroutineScope()
@@ -235,7 +245,7 @@ fun ClearLedgerMainShell(
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.padding(end = 12.dp)
+                            modifier = Modifier.padding(end = 4.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -254,6 +264,19 @@ fun ClearLedgerMainShell(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
+                        }
+                        IconButton(
+                            onClick = { showResetSettingsSheet = true },
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("budget_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Monthly budget reset settings",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -372,7 +395,8 @@ fun ClearLedgerMainShell(
                                 onEditTransaction = { txn ->
                                     editingTransaction = txn
                                     showTransactionSheet = true
-                                }
+                                },
+                                onOpenResetSettings = { showResetSettingsSheet = true }
                             )
                             MainTab.BANK_SYNC -> BankSyncScreen(
                                 bankAccountsState = bankAccountsState,
@@ -397,6 +421,7 @@ fun ClearLedgerMainShell(
                             MainTab.CATEGORIES -> CategoriesScreen(
                                 categoriesState = categoriesState,
                                 overviewState = overviewState,
+                                budgetResetDay = budgetResetDay,
                                 onNewCategory = {
                                     editingCategory = null
                                     showCategorySheet = true
@@ -405,7 +430,8 @@ fun ClearLedgerMainShell(
                                     editingCategory = cat
                                     showCategorySheet = true
                                 },
-                                onAddStarterCategories = budgetViewModel::addStarterCategories
+                                onAddStarterCategories = budgetViewModel::addStarterCategories,
+                                onOpenResetSettings = { showResetSettingsSheet = true }
                             )
                             MainTab.ACTIVITY -> ActivityScreen(
                                 transactionsState = transactionsState,
@@ -490,6 +516,17 @@ fun ClearLedgerMainShell(
                     showTransactionSheet = false
                     budgetViewModel.deleteTransaction(txn.id)
                 }
+            }
+        )
+    }
+
+    if (showResetSettingsSheet) {
+        BudgetResetSettingSheet(
+            currentResetDay = budgetResetDay,
+            onDismiss = { showResetSettingsSheet = false },
+            onSaveResetDay = { selectedDay ->
+                showResetSettingsSheet = false
+                budgetViewModel.updateBudgetResetDay(selectedDay)
             }
         )
     }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -33,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BudgetCategory
+import com.example.data.model.BudgetCycleUtils
 import com.example.data.model.UiState
 import com.example.data.parser.FormatUtils
 import com.example.ui.components.CategoryBudgetProgressCard
@@ -44,9 +47,11 @@ import com.example.ui.viewmodel.CategoryBudgetProgress
 fun CategoriesScreen(
     categoriesState: UiState<List<BudgetCategory>>,
     overviewState: UiState<BudgetOverview>,
+    budgetResetDay: Int = BudgetCycleUtils.DEFAULT_RESET_DAY,
     onNewCategory: () -> Unit,
     onEditCategory: (BudgetCategory) -> Unit,
     onAddStarterCategories: () -> Unit,
+    onOpenResetSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     when (categoriesState) {
@@ -103,6 +108,21 @@ fun CategoriesScreen(
                                     fontFamily = JetBrainsMonoFamily
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            AssistChip(
+                                onClick = onOpenResetSettings,
+                                label = {
+                                    Text("${BudgetCycleUtils.shortResetBadge(budgetResetDay)} • Change")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarMonth,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("categories_reset_day_button")
                             )
                             Spacer(Modifier.height(14.dp))
                             Row(

@@ -273,10 +273,10 @@ fun MonthlySpendingSummaryChartCard(
                     )
                     Text(
                         text = if (spentSlices.isEmpty()) {
-                            FormatUtils.formatMonthLabel(overview.monthKey)
+                            overview.periodLabel
                         } else {
                             val typeWord = if (spentSlices.size == 1) "expense type" else "expense types"
-                            "${FormatUtils.formatMonthLabel(overview.monthKey)} • ${spentSlices.size} $typeWord"
+                            "${overview.periodLabel} • ${spentSlices.size} $typeWord"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -294,9 +294,9 @@ fun MonthlySpendingSummaryChartCard(
             Spacer(Modifier.height(16.dp))
 
             if (chartData.totalSpentCents <= 0L && chartData.slices.isEmpty()) {
-                EmptySpendingChartState(monthKey = overview.monthKey)
+                EmptySpendingChartState(periodLabel = overview.periodLabel)
             } else if (chartData.totalSpentCents <= 0L && chartMode == SpendingChartMode.SHARE) {
-                EmptySpendingChartState(monthKey = overview.monthKey)
+                EmptySpendingChartState(periodLabel = overview.periodLabel)
             } else {
                 AnimatedContent(
                     targetState = chartMode,
@@ -815,7 +815,7 @@ private fun CategoryBudgetComparisonChartView(
 }
 
 @Composable
-private fun EmptySpendingChartState(monthKey: String) {
+private fun EmptySpendingChartState(periodLabel: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -838,7 +838,7 @@ private fun EmptySpendingChartState(monthKey: String) {
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "No spending charted for ${FormatUtils.formatMonthLabel(monthKey)}",
+            text = "No spending charted for $periodLabel",
             style = MaterialTheme.typography.titleSmall,
             textAlign = TextAlign.Center
         )
