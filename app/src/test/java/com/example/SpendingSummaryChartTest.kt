@@ -5,6 +5,7 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
+import com.example.data.model.PaymentDirection
 import com.example.ui.components.SpendingChartCalculator
 import com.example.ui.viewmodel.BudgetOverview
 import com.example.ui.viewmodel.CategoryBudgetProgress
@@ -50,16 +51,26 @@ class SpendingSummaryChartTest {
             monthKey = "2026-11",
             categoryId = "deleted-cat"
         )
+        val incomingSalary = BudgetTransaction(
+            id = "txn-income",
+            merchant = "Employer Ltd",
+            amountCents = 250000L,
+            transactionDateMillis = 1_760_000_000_000L,
+            monthKey = "2026-11",
+            categoryId = "",
+            direction = PaymentDirection.INCOMING.name
+        )
         val overview = BudgetOverview(
             monthKey = "2026-11",
             totalBudgetCents = 75000L,
             totalSpentCents = 40000L,
+            totalIncomeCents = 250000L,
             categoryProgress = listOf(
                 CategoryBudgetProgress(category = groceries, spentCents = 20000L, transactionCount = 4),
                 CategoryBudgetProgress(category = transport, spentCents = 10000L, transactionCount = 2),
                 CategoryBudgetProgress(category = dining, spentCents = 0L, transactionCount = 0)
             ),
-            monthTransactions = listOf(uncategorizedTxn),
+            monthTransactions = listOf(uncategorizedTxn, incomingSalary),
             pendingPaymentsCount = 0,
             pendingPaymentsTotalCents = 0L
         )

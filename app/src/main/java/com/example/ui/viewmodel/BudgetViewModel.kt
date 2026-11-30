@@ -11,6 +11,7 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
+import com.example.data.model.PaymentDirection
 import com.example.data.model.PendingPayment
 import com.example.data.model.UiState
 import com.example.data.parser.BankStatementParser
@@ -50,6 +51,7 @@ data class BudgetOverview(
     val monthKey: String,
     val totalBudgetCents: Long,
     val totalSpentCents: Long,
+    val totalIncomeCents: Long = 0L,
     val categoryProgress: List<CategoryBudgetProgress>,
     val monthTransactions: List<BudgetTransaction>,
     val pendingPaymentsCount: Int,
@@ -139,7 +141,9 @@ class BudgetViewModel(
             catState is UiState.Success && txnState is UiState.Success && pendingState is UiState.Success -> {
                 val categories = catState.data
                 val monthTransactions = txnState.data.filter { it.monthKey == monthKey }
-                val spentByCategory = monthTransactions.groupBy { it.categoryId }
+                val monthExpenses = monthTransactions.filter { it.resolvedDirection == PaymentDirection.OUTGOING }
+                val monthIncome = monthTransactions.filter { it.resolvedDirection == PaymentDirection.INCOMING }
+                val spentByCategory = monthExpenses.groupBy { it.categoryId }
                 val progress = categories.map { cat ->
                     val list = spentByCategory[cat.id].orEmpty()
                     CategoryBudgetProgress(
@@ -150,13 +154,15 @@ class BudgetViewModel(
                 }.sortedByDescending { it.spentCents }
 
                 val totalBudget = categories.sumOf { it.monthlyLimitCents }
-                val totalSpent = monthTransactions.sumOf { it.amountCents }
+                val totalSpent = monthExpenses.sumOf { it.amountCents }
+                val totalIncome = monthIncome.sumOf { it.amountCents }
                 val pending = pendingState.data
                 UiState.Success(
                     BudgetOverview(
                         monthKey = monthKey,
                         totalBudgetCents = totalBudget,
                         totalSpentCents = totalSpent,
+                        totalIncomeCents = totalIncome,
                         categoryProgress = progress,
                         monthTransactions = monthTransactions,
                         pendingPaymentsCount = pending.size,
@@ -268,14 +274,28 @@ class BudgetViewModel(
         amountCents: Long,
         dateMillis: Long,
         categoryId: String,
+        direction: PaymentDirection = PaymentDirection.OUTGOING,
         note: String?
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.addManualTransaction(merchant, amountCents, dateMillis, categoryId, note)
+            val result = repository.addManualTransaction(
+                merchant = merchant,
+                amountCents = amountCents,
+                transactionDateMillis = dateMillis,
+                categoryId = categoryId,
+                direction = direction,
+                note = note
+            )
             _isBusy.value = false
             _statusBanner.value = result.fold(
-                onSuccess = { "Added ${FormatUtils.formatCents(amountCents)} to budget" },
+                onSuccess = {
+                    if (direction == PaymentDirection.INCOMING) {
+                        "Recorded +${FormatUtils.formatCents(amountCents)} incoming payment"
+                    } else {
+                        "Added ${FormatUtils.formatCents(amountCents)} to budget"
+                    }
+                },
                 onFailure = { it.localizedMessage ?: "Failed to add payment" }
             )
         }
@@ -287,12 +307,13 @@ class BudgetViewModel(
         amountCents: Long,
         dateMillis: Long,
         categoryId: String,
+        direction: PaymentDirection = PaymentDirection.OUTGOING,
         note: String?
     ) {
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.updateTransaction(
-                transactionId, merchant, amountCents, dateMillis, categoryId, note
+                transactionId, merchant, amountCents, dateMillis, categoryId, direction, note
             )
             _isBusy.value = false
             _statusBanner.value = result.fold(
@@ -329,8 +350,14 @@ class BudgetViewModel(
             val result = repository.approvePendingPaymentToBudget(payment, chosenCategoryId)
             _isBusy.value = false
             _statusBanner.value = result.fold(
-                onSuccess = { "Added ${payment.merchant} (${FormatUtils.formatCents(payment.amountCents)}) to budget" },
-                onFailure = { it.localizedMessage ?: "Failed to add payment to budget" }
+                onSuccess = {
+                    if (payment.resolvedDirection == PaymentDirection.INCOMING) {
+                        "Recorded +${FormatUtils.formatCents(payment.amountCents)} from ${payment.merchant}"
+                    } else {
+                        "Added ${payment.merchant} (${FormatUtils.formatCents(payment.amountCents)}) to budget"
+                    }
+                },
+                onFailure = { it.localizedMessage ?: "Failed to record payment" }
             )
         }
     }
@@ -340,8 +367,9 @@ class BudgetViewModel(
         val categories = (categoriesState.value as? UiState.Success)?.data.orEmpty()
         val fallbackCategoryId = categories.firstOrNull()?.id.orEmpty()
         if (pending.isEmpty()) return
-        if (fallbackCategoryId.isBlank()) {
-            _statusBanner.value = "Create at least one budget category before adding payments"
+        val hasOutgoing = pending.any { it.resolvedDirection == PaymentDirection.OUTGOING }
+        if (hasOutgoing && fallbackCategoryId.isBlank()) {
+            _statusBanner.value = "Create at least one budget category before adding outgoing payments"
             return
         }
         viewModelScope.launch {
@@ -349,7 +377,7 @@ class BudgetViewModel(
             val result = repository.approveAllPendingPayments(pending, fallbackCategoryId)
             _isBusy.value = false
             _statusBanner.value = result.fold(
-                onSuccess = { count -> "Added $count bank payments to your budgets" },
+                onSuccess = { count -> "Recorded $count bank payments" },
                 onFailure = { it.localizedMessage ?: "Failed to approve pending payments" }
             )
         }
@@ -391,8 +419,8 @@ class BudgetViewModel(
     fun parseStatementContent(fileName: String, content: String): List<ParsedBankPayment> =
         BankStatementParser.parse(fileName, content)
 
-    fun parseAlertOrStatementText(rawText: String): List<ParsedBankPayment> =
-        BankStatementParser.parseAlertOrStatementText(rawText)
+    fun parseAlertOrStatementText(rawText: String, bankHint: String? = null): List<ParsedBankPayment> =
+        BankStatementParser.parseAlertOrStatementText(rawText, bankHint)
 
     fun importParsedPayments(
         parsedPayments: List<ParsedBankPayment>,

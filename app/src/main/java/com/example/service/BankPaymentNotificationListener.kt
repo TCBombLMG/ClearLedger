@@ -93,15 +93,26 @@ class BankPaymentNotificationListener : NotificationListenerService() {
                 }
                 val extras = sbn.notification?.extras ?: continue
                 val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+                    ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim()
+                val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
                 val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+                val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                    ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
+                    ?.joinToString(" • ")
+                    ?.takeIf { it.isNotEmpty() }
                 val body = bigText?.takeIf { it.isNotEmpty() }
-                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: textLines
                     ?: continue
 
+                val combinedTitle = listOfNotNull(title, subText).joinToString(" ").trim()
+                val preliminaryAccount = matchAccountByPackage(linkedNotificationAccounts, pkg)
                 val parsed = BankStatementParser.parseBankAlertText(
                     title = title,
                     body = body,
-                    timestampMillis = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    timestampMillis = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    packageName = pkg,
+                    bankHint = preliminaryAccount?.institutionName
                 ) ?: continue
 
                 if (parsed.externalPaymentId in existingPendingIds || parsed.externalPaymentId in existingTxnIds) {
@@ -111,16 +122,21 @@ class BankPaymentNotificationListener : NotificationListenerService() {
                 val matchedAccount = matchLinkedAccount(
                     accounts = linkedNotificationAccounts,
                     packageName = pkg,
-                    title = title.orEmpty(),
+                    title = combinedTitle,
                     body = body,
-                    cardMask = parsed.cardMask
+                    cardMask = parsed.cardMask,
+                    detectedBankName = parsed.detectedBankName
                 ) ?: continue
 
-                val suggestedCategoryId = CategoryAutoMatcher.suggestCategoryId(
-                    merchant = parsed.merchant,
-                    hintCategory = parsed.note,
-                    categories = categories
-                )
+                val suggestedCategoryId = if (parsed.direction == com.example.data.model.PaymentDirection.OUTGOING) {
+                    CategoryAutoMatcher.suggestCategoryId(
+                        merchant = parsed.merchant,
+                        hintCategory = parsed.note,
+                        categories = categories
+                    )
+                } else {
+                    ""
+                }
 
                 val now = System.currentTimeMillis()
                 existingPendingIds += parsed.externalPaymentId
@@ -134,6 +150,7 @@ class BankPaymentNotificationListener : NotificationListenerService() {
                     bankAccountId = matchedAccount.id,
                     bankAccountLabel = matchedAccount.displayLabel.take(80),
                     sourceType = BankSourceType.NOTIFICATION.name,
+                    direction = parsed.direction.name,
                     externalPaymentId = parsed.externalPaymentId.take(160),
                     note = parsed.note?.take(200),
                     createdAtMillis = now,
@@ -152,12 +169,39 @@ class BankPaymentNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun matchAccountByPackage(
+        accounts: List<BankAccount>,
+        packageName: String
+    ): BankAccount? {
+        accounts.firstOrNull { acc ->
+            val pkgFilter = acc.externalAccountId?.trim().orEmpty()
+            pkgFilter.isNotEmpty() && pkgFilter.equals(packageName, ignoreCase = true)
+        }?.let { return it }
+
+        for (acc in accounts) {
+            val preset = KnownBankPresets.presets.firstOrNull {
+                it.institutionName.equals(acc.institutionName, ignoreCase = true)
+            }
+            if (preset != null && preset.packageIds.any { it.equals(packageName, ignoreCase = true) }) {
+                return acc
+            }
+            val ruleProfile = com.example.data.parser.BankNotificationRules.profiles.firstOrNull {
+                it.institutionName.equals(acc.institutionName, ignoreCase = true)
+            }
+            if (ruleProfile != null && ruleProfile.packageIds.any { it.equals(packageName, ignoreCase = true) }) {
+                return acc
+            }
+        }
+        return null
+    }
+
     private fun matchLinkedAccount(
         accounts: List<BankAccount>,
         packageName: String,
         title: String,
         body: String,
-        cardMask: String?
+        cardMask: String?,
+        detectedBankName: String?
     ): BankAccount? {
         val haystack = "$title $body $packageName".lowercase(Locale.UK)
 
@@ -168,13 +212,17 @@ class BankPaymentNotificationListener : NotificationListenerService() {
             }?.let { return it }
         }
 
-        // 2. Exact Android package filter match
-        accounts.firstOrNull { acc ->
-            val pkgFilter = acc.externalAccountId?.trim().orEmpty()
-            pkgFilter.isNotEmpty() && pkgFilter.equals(packageName, ignoreCase = true)
-        }?.let { return it }
+        // 2. Exact Android package filter or preset/rule package match
+        matchAccountByPackage(accounts, packageName)?.let { return it }
 
-        // 3. Preset package or institution keyword match
+        // 3. Bank rule profile match by detected bank name
+        if (!detectedBankName.isNullOrBlank()) {
+            accounts.firstOrNull { acc ->
+                acc.institutionName.equals(detectedBankName, ignoreCase = true)
+            }?.let { return it }
+        }
+
+        // 4. Institution keyword match
         for (acc in accounts) {
             val instLower = acc.institutionName.lowercase(Locale.UK)
             if (instLower.isNotBlank() && haystack.contains(instLower)) {
@@ -183,13 +231,14 @@ class BankPaymentNotificationListener : NotificationListenerService() {
             val preset = KnownBankPresets.presets.firstOrNull {
                 it.institutionName.equals(acc.institutionName, ignoreCase = true)
             }
-            if (preset != null) {
-                if (preset.packageIds.any { it.equals(packageName, ignoreCase = true) }) {
-                    return acc
-                }
-                if (preset.keywords.any { haystack.contains(it) }) {
-                    return acc
-                }
+            if (preset != null && preset.keywords.any { haystack.contains(it) }) {
+                return acc
+            }
+            val ruleProfile = com.example.data.parser.BankNotificationRules.profiles.firstOrNull {
+                it.institutionName.equals(acc.institutionName, ignoreCase = true)
+            }
+            if (ruleProfile != null && ruleProfile.detectionKeywords.any { haystack.contains(it) }) {
+                return acc
             }
         }
         return null

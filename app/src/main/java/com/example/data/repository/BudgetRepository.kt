@@ -14,6 +14,7 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
+import com.example.data.model.PaymentDirection
 import com.example.data.model.PendingPayment
 import com.example.data.model.TransactionSourceType
 import com.example.data.parser.CategoryAutoMatcher
@@ -132,13 +133,16 @@ class BudgetRepository(
         amountCents: Long,
         transactionDateMillis: Long,
         categoryId: String,
+        direction: PaymentDirection = PaymentDirection.OUTGOING,
         note: String?
     ): Result<Unit> = runCatchingResult {
         val cleanMerchant = merchant.trim()
         val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
         require(cleanMerchant.length in 1..120) { "Merchant must be 1 to 120 characters." }
         require(amountCents in 1L..1_000_000_000L) { "Amount must be greater than zero." }
-        require(categoryId.isNotBlank()) { "Please select a budget category." }
+        if (direction == PaymentDirection.OUTGOING) {
+            require(categoryId.isNotBlank()) { "Please select a budget category." }
+        }
         val now = System.currentTimeMillis()
         dao.insertTransaction(
             TransactionEntity(
@@ -147,10 +151,11 @@ class BudgetRepository(
                 amountCents = amountCents,
                 transactionDateMillis = transactionDateMillis,
                 monthKey = FormatUtils.monthKeyFromMillis(transactionDateMillis),
-                categoryId = categoryId,
+                categoryId = if (direction == PaymentDirection.INCOMING) categoryId else categoryId,
                 bankAccountId = "",
                 bankAccountLabel = "Manual Entry",
                 sourceType = TransactionSourceType.MANUAL.name,
+                direction = direction.name,
                 externalPaymentId = "",
                 note = cleanNote,
                 createdAtMillis = now,
@@ -165,6 +170,7 @@ class BudgetRepository(
         amountCents: Long,
         transactionDateMillis: Long,
         categoryId: String,
+        direction: PaymentDirection = PaymentDirection.OUTGOING,
         note: String?
     ): Result<Unit> = runCatchingResult {
         val cleanMerchant = merchant.trim()
@@ -172,7 +178,9 @@ class BudgetRepository(
         require(transactionId.isNotBlank()) { "Transaction ID is required." }
         require(cleanMerchant.length in 1..120) { "Merchant must be 1 to 120 characters." }
         require(amountCents in 1L..1_000_000_000L) { "Amount must be greater than zero." }
-        require(categoryId.isNotBlank()) { "Category is required." }
+        if (direction == PaymentDirection.OUTGOING) {
+            require(categoryId.isNotBlank()) { "Category is required." }
+        }
         dao.updateTransaction(
             id = transactionId,
             merchant = cleanMerchant,
@@ -180,6 +188,7 @@ class BudgetRepository(
             dateMillis = transactionDateMillis,
             monthKey = FormatUtils.monthKeyFromMillis(transactionDateMillis),
             categoryId = categoryId,
+            direction = direction.name,
             note = cleanNote,
             updatedAtMillis = System.currentTimeMillis()
         )
@@ -203,7 +212,10 @@ class BudgetRepository(
         chosenCategoryId: String
     ): Result<Unit> = runCatchingResult {
         require(payment.id.isNotBlank()) { "Pending payment ID missing." }
-        require(chosenCategoryId.isNotBlank()) { "Select a category before adding to budget." }
+        val direction = payment.resolvedDirection
+        if (direction == PaymentDirection.OUTGOING) {
+            require(chosenCategoryId.isNotBlank()) { "Select a category before adding to budget." }
+        }
         val now = System.currentTimeMillis()
         val sourceType = when (payment.resolvedSourceType) {
             BankSourceType.NOTIFICATION -> TransactionSourceType.NOTIFICATION.name
@@ -221,6 +233,7 @@ class BudgetRepository(
                 bankAccountId = payment.bankAccountId,
                 bankAccountLabel = payment.bankAccountLabel.take(80),
                 sourceType = sourceType,
+                direction = direction.name,
                 externalPaymentId = payment.externalPaymentId.take(160),
                 note = payment.note?.take(200),
                 createdAtMillis = now,
@@ -236,8 +249,13 @@ class BudgetRepository(
         if (payments.isEmpty()) return@runCatchingResult 0
         val now = System.currentTimeMillis()
         val pairs = payments.mapNotNull { payment ->
-            val catId = payment.suggestedCategoryId.ifBlank { fallbackCategoryId }
-            if (catId.isBlank()) return@mapNotNull null
+            val direction = payment.resolvedDirection
+            val catId = if (direction == PaymentDirection.INCOMING) {
+                payment.suggestedCategoryId
+            } else {
+                payment.suggestedCategoryId.ifBlank { fallbackCategoryId }
+            }
+            if (direction == PaymentDirection.OUTGOING && catId.isBlank()) return@mapNotNull null
             val sourceType = when (payment.resolvedSourceType) {
                 BankSourceType.NOTIFICATION -> TransactionSourceType.NOTIFICATION.name
                 BankSourceType.STATEMENT -> TransactionSourceType.STATEMENT.name
@@ -252,6 +270,7 @@ class BudgetRepository(
                 bankAccountId = payment.bankAccountId,
                 bankAccountLabel = payment.bankAccountLabel.take(80),
                 sourceType = sourceType,
+                direction = direction.name,
                 externalPaymentId = payment.externalPaymentId.take(160),
                 note = payment.note?.take(200),
                 createdAtMillis = now,
@@ -419,11 +438,15 @@ class BudgetRepository(
 
         val now = System.currentTimeMillis()
         val entities = uniquePayments.map { payment ->
-            val suggestedCatId = CategoryAutoMatcher.suggestCategoryId(
-                merchant = payment.merchant,
-                hintCategory = payment.note,
-                categories = categories
-            )
+            val suggestedCatId = if (payment.direction == PaymentDirection.OUTGOING) {
+                CategoryAutoMatcher.suggestCategoryId(
+                    merchant = payment.merchant,
+                    hintCategory = payment.note,
+                    categories = categories
+                )
+            } else {
+                ""
+            }
             PendingPaymentEntity(
                 id = UUID.randomUUID().toString(),
                 merchant = payment.merchant.take(120),
@@ -433,6 +456,7 @@ class BudgetRepository(
                 bankAccountId = bankAccountId.take(128),
                 bankAccountLabel = bankAccountLabel.take(80),
                 sourceType = sourceType.name,
+                direction = payment.direction.name,
                 externalPaymentId = payment.externalPaymentId.take(160),
                 note = payment.note?.take(200),
                 createdAtMillis = now,

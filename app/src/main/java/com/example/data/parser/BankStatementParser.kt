@@ -1,6 +1,7 @@
 package com.example.data.parser
 
 import com.example.data.model.BudgetCategory
+import com.example.data.model.PaymentDirection
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -15,8 +16,10 @@ data class ParsedBankPayment(
     val amountCents: Long,
     val paymentDateMillis: Long,
     val externalPaymentId: String,
+    val direction: PaymentDirection = PaymentDirection.OUTGOING,
     val note: String? = null,
-    val cardMask: String? = null
+    val cardMask: String? = null,
+    val detectedBankName: String? = null
 )
 
 object FormatUtils {
@@ -284,7 +287,10 @@ object BankStatementParser {
         return results
     }
 
-    fun parseAlertOrStatementText(rawText: String): List<ParsedBankPayment> {
+    fun parseAlertOrStatementText(
+        rawText: String,
+        bankHint: String? = null
+    ): List<ParsedBankPayment> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -303,18 +309,21 @@ object BankStatementParser {
             parseBankAlertText(
                 title = null,
                 body = line,
-                timestampMillis = System.currentTimeMillis() - idx * 1000L
+                timestampMillis = System.currentTimeMillis() - idx * 1000L,
+                bankHint = bankHint
             )
         }
         if (lineMatches.isNotEmpty()) return lineMatches
 
-        return listOfNotNull(parseBankAlertText(title = null, body = trimmed))
+        return listOfNotNull(parseBankAlertText(title = null, body = trimmed, bankHint = bankHint))
     }
 
     fun parseBankAlertText(
         title: String?,
         body: String,
-        timestampMillis: Long = System.currentTimeMillis()
+        timestampMillis: Long = System.currentTimeMillis(),
+        packageName: String? = null,
+        bankHint: String? = null
     ): ParsedBankPayment? {
         val cleanTitle = title?.trim().orEmpty()
         val cleanBody = body.trim()
@@ -322,34 +331,63 @@ object BankStatementParser {
 
         val combined = if (cleanTitle.isNotEmpty()) "$cleanTitle: $cleanBody" else cleanBody
         val lower = combined.lowercase(Locale.UK)
-
-        // Ignore security OTPs, balances, statements, and incoming credits/refunds
-        val ignoreMarkers = listOf(
-            "verification code", "one-time", "passcode", "security code", "otp",
-            "available balance", "current balance", "account balance", "statement is ready",
-            "statement available", "direct deposit", "deposit received", "payment received",
-            "faster payment received", "bacs credit", "salary received",
-            "refund of", "refund credited", "cashback credited", "you received"
+        val profile = BankNotificationRules.resolveProfile(
+            packageName = packageName,
+            title = cleanTitle.ifEmpty { null },
+            body = cleanBody,
+            bankHint = bankHint
         )
-        if (ignoreMarkers.any { lower.contains(it) }) return null
 
-        val amountRegex = Regex("""([£$€])\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))?""")
-        val amountMatch = amountRegex.find(cleanBody) ?: amountRegex.find(combined) ?: return null
+        if (BankNotificationRules.shouldIgnoreNotification(lower, profile)) {
+            return null
+        }
+
+        val balanceMarkers = listOf("available balance", "current balance", "account balance")
+        val paymentActionVerbs = listOf(
+            "spent", "paid", "sent", "charged", "debited", "purchase", "direct debit",
+            "standing order", "received", "credit", "credited", "deposited", "refund", "refunded",
+            "cashback", "faster payment", "bacs", "direct deposit", "deposit", "got paid",
+            "incoming", "money in", "money out", "withdrawn", "withdrawal", "transfer",
+            "payment of", "gone in", "into your", "in your account", "now in your"
+        )
+        if (balanceMarkers.any { lower.contains(it) } &&
+            paymentActionVerbs.none { lower.contains(it) } &&
+            !BankNotificationRules.hasAnyDirectionKeyword(lower, profile)
+        ) {
+            return null
+        }
+
+        // Strip trailing balance clause so the primary transaction amount is captured first
+        val bodyForAmount = cleanBody.replace(
+            Regex("""(?i)(?:new\s+|available\s+|current\s+|account\s+)?balance\s*(?:is|:)?\s*(?:[£$€]|GBP\s*)\s*[0-9,]+(?:\.[0-9]{2})?"""),
+            ""
+        ).trim().ifEmpty { cleanBody }
+
+        val amountRegex = Regex("""([£$€]|(?i:GBP))\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))?""")
+        val amountMatch = amountRegex.find(bodyForAmount) ?: amountRegex.find(combined) ?: return null
         val wholePart = amountMatch.groupValues[2].replace(",", "")
         val centsPart = amountMatch.groupValues[3].ifEmpty { "00" }
         val amountDouble = "$wholePart.$centsPart".toDoubleOrNull() ?: return null
         val amountCents = (amountDouble * 100.0).roundToLong()
         if (amountCents !in 1L..1_000_000_000L) return null
 
+        val direction = BankNotificationRules.scoreDirection(
+            lowerCombined = lower,
+            bodyForAmount = bodyForAmount,
+            profile = profile
+        )
         val cardMask = extractCardMask(combined)
+        val fallbackLabel = if (direction == PaymentDirection.INCOMING) "Incoming Bank Payment" else "Bank Payment"
         val merchant = extractMerchantFromAlert(
             title = cleanTitle,
-            body = cleanBody,
-            amountToken = amountMatch.value
-        ).ifBlank { "Bank Payment" }.take(120)
+            body = bodyForAmount,
+            amountToken = amountMatch.value,
+            direction = direction,
+            profile = profile
+        ).ifBlank { fallbackLabel }.take(120)
 
         val timeBucket = timestampMillis / 60_000L
-        val externalId = stableHash("alert_${merchant.lowercase(Locale.UK)}_${amountCents}_${cardMask.orEmpty()}_$timeBucket")
+        val externalId = stableHash("alert_${direction.name}_${merchant.lowercase(Locale.UK)}_${amountCents}_${cardMask.orEmpty()}_$timeBucket")
             .take(160)
 
         return ParsedBankPayment(
@@ -357,8 +395,10 @@ object BankStatementParser {
             amountCents = amountCents,
             paymentDateMillis = timestampMillis,
             externalPaymentId = externalId,
+            direction = direction,
             note = cleanBody.take(200),
-            cardMask = cardMask
+            cardMask = cardMask,
+            detectedBankName = profile?.institutionName
         )
     }
 
@@ -378,24 +418,66 @@ object BankStatementParser {
     private fun extractMerchantFromAlert(
         title: String,
         body: String,
-        amountToken: String
+        amountToken: String,
+        direction: PaymentDirection,
+        profile: BankNotificationRuleProfile?
     ): String {
-        val stopClause = """(?=\s+(?:on|for\s+[£$€]|using|with\s+(?:card|your)|from\s+(?:card|account|acct)|ending\s+in|on\s+\d|card\s+[*•xX]|••••|\*\*)|\.\s|$)"""
-
-        // 1. "at <Merchant>", "with <Merchant>", "to <Merchant>"
-        val prepositionRegex = Regex("""(?i)\b(?:at|with|to|from)\s+([A-Za-z0-9&'.,#*/*\-\s]{2,60}?)$stopClause""")
-        val candidates = prepositionRegex.findAll(body).map { it.groupValues[1].trim() }.toList()
-        val chosenPrep = candidates.firstOrNull { cand ->
+        val isNoiseCandidate: (String) -> Boolean = { cand ->
             val l = cand.lowercase(Locale.UK)
-            !l.startsWith("card") && !l.startsWith("your ") && !l.startsWith("account") && !l.contains("ending in")
+            l.startsWith("card") ||
+                l.startsWith("your ") ||
+                l.startsWith("you account") ||
+                l.startsWith("account") ||
+                l.contains("ending in") ||
+                l.contains("classic account") ||
+                l.contains("club lloyds") ||
+                l.contains("flexaccount") ||
+                cand.matches(Regex("""^[*•xX\d\s-]{4,}$"""))
         }
+
+        // 0. Bank-specific merchant / sender keyword patterns first
+        if (profile != null) {
+            for (rule in profile.merchantRules) {
+                if (rule.direction != null && rule.direction != direction) continue
+                val match = rule.pattern.find(body)?.groupValues?.getOrNull(1)?.trim()
+                if (!match.isNullOrBlank() && !isNoiseCandidate(match)) {
+                    val cleaned = cleanMerchantCandidate(match)
+                    if (cleaned.isNotBlank()) return cleaned
+                }
+            }
+        }
+
+        val stopClause = """(?=\s+(?:on|for\s+(?:[£$€]|GBP\b)|using|with\s+(?:card|your)|from\s+(?:card|account|acct|(?:your|you|my|the)\s+(?:account|acct|card|classic|club|saver|isa)\b)|into\s+(?:your|you|account|acct)|to\s+(?:your|you|account|classic|club|saver|isa)\b|has\b|was\b|have\b|arrived\b|ending\s+in|on\s+\d|card\s+[*•xX]|••••|\*\*)|\.\s|$)"""
+
+        // 1. Incoming peer-to-peer format: "Alex Smith sent you £45.00" or "Jamie paid you £12.50"
+        if (direction == PaymentDirection.INCOMING) {
+            val peerRegex = Regex("""(?i)(?:^|:\s*)([A-Za-z0-9&'.,\-\s]{2,50}?)\s+(?:sent|paid|transferred)\s+you\b""")
+            val peerMatch = peerRegex.find(body)?.groupValues?.getOrNull(1)?.trim()
+            if (!peerMatch.isNullOrBlank()) {
+                val cleanedPeer = cleanMerchantCandidate(peerMatch)
+                if (cleanedPeer.isNotBlank() && !cleanedPeer.equals("someone", ignoreCase = true)) {
+                    return cleanedPeer
+                }
+            }
+        }
+
+        // 2. Preposition matching: for INCOMING look only for sender ("from <Name>" / "by <Name>");
+        //    for OUTGOING match "at <Merchant>", "with <Merchant>", "to <Merchant>", "from <Merchant>".
+        val prepositionRegex = if (direction == PaymentDirection.INCOMING) {
+            Regex("""(?i)\b(?:from|by)\s+([A-Za-z0-9&'.,#*/*\-\s]{2,60}?)$stopClause""")
+        } else {
+            Regex("""(?i)\b(?:at|with|to|from|by)\s+([A-Za-z0-9&'.,#*/*\-\s]{2,60}?)$stopClause""")
+        }
+        val candidates = prepositionRegex.findAll(body).map { it.groupValues[1].trim() }.toList()
+        val chosenPrep = candidates.firstOrNull { !isNoiseCandidate(it) }
         if (!chosenPrep.isNullOrBlank()) {
             return cleanMerchantCandidate(chosenPrep)
         }
 
-        // 2. Title as merchant if title is not a generic UK bank/alert header
+        // 3. Title as merchant if title is not a generic UK bank/alert header
         val genericTitleMarkers = listOf(
             "alert", "notification", "transaction", "purchase", "payment", "faster payment", "direct debit",
+            "money in", "money paid in", "paid in", "deposit", "salary", "refund", "credit",
             "monzo", "starling", "revolut", "chase", "barclays", "hsbc", "lloyds",
             "natwest", "halifax", "santander", "nationwide", "first direct", "tsb",
             "american express", "amex", "google wallet", "apple pay", "paypal"
@@ -404,13 +486,18 @@ object BankStatementParser {
             return cleanMerchantCandidate(title)
         }
 
-        // 3. Text before amount token if it looks like "Tesco Express: £24.50 charged..."
+        // 4. Text before amount token if it looks like "Tesco Express: £24.50 charged..."
         val amountIndex = body.indexOf(amountToken)
         if (amountIndex > 2) {
-            val before = body.substring(0, amountIndex).trim().trimEnd(':', '-', '—', ' ')
+            val before = body.substring(0, amountIndex).trim().trimEnd(':', '-', '—', '+', ' ')
             val beforeLower = before.lowercase(Locale.UK)
             val strippedPrefix = before
-                .replace(Regex("""(?i)^(you\s+(?:spent|paid|sent|made\s+a\s+purchase\s+of|were\s+charged)|a\s+charge\s+of|purchase\s+of|payment\s+of|debit\s+of|card\s+purchase\s+of)\s*"""), "")
+                .replace(
+                    Regex(
+                        """(?i)^(you\s+(?:spent|paid|sent|received|got\s+paid|made\s+a\s+purchase\s+of|were\s+charged)|you've\s+(?:received|had)|we've\s+(?:received|paid)|a\s+charge\s+of|purchase\s+of|payment\s+of|debit\s+of|credit\s+of|deposit\s+of|refund\s+of|bacs\s+credit\s+of|faster\s+payment\s+received|payment\s+received|money\s+paid\s+in|money\s+in|card\s+purchase\s+of|cashback\s+credited)\s*"""
+                    ),
+                    ""
+                )
                 .trim()
             if (strippedPrefix.isNotBlank() &&
                 !beforeLower.endsWith("of") &&

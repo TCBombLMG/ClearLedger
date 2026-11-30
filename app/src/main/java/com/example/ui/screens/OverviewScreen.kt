@@ -59,6 +59,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
+import com.example.data.model.CategoryColor
+import com.example.data.model.CategoryIcon
+import com.example.data.model.PaymentDirection
 import com.example.data.model.UiState
 import com.example.data.parser.FormatUtils
 import com.example.ui.components.CategoryBudgetProgressCard
@@ -426,6 +429,24 @@ private fun MonthlyHeroCard(overview: BudgetOverview) {
                     trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                     strokeCap = StrokeCap.Round
                 )
+
+                if (overview.totalIncomeCents > 0L) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        color = CategoryColor.EMERALD.container.copy(alpha = 0.9f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = "+${FormatUtils.formatCents(overview.totalIncomeCents)} money paid into bank",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = CategoryColor.EMERALD.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -583,6 +604,7 @@ fun TransactionRowCard(
             .fillMaxWidth()
             .testTag("transaction_row_${transaction.id}")
     ) {
+        val isIncoming = transaction.resolvedDirection == PaymentDirection.INCOMING
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -590,8 +612,8 @@ fun TransactionRowCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             CategoryIconBadge(
-                icon = category?.resolvedIcon ?: com.example.data.model.CategoryIcon.PAYMENTS,
-                color = category?.resolvedColor ?: com.example.data.model.CategoryColor.SLATE,
+                icon = category?.resolvedIcon ?: if (isIncoming) CategoryIcon.BANK else CategoryIcon.PAYMENTS,
+                color = if (isIncoming && category == null) CategoryColor.EMERALD else (category?.resolvedColor ?: CategoryColor.SLATE),
                 sizeDp = 42
             )
             Spacer(Modifier.width(12.dp))
@@ -603,7 +625,7 @@ fun TransactionRowCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 val meta = buildString {
-                    append(category?.name ?: "Uncategorized")
+                    append(category?.name ?: if (isIncoming) "Money In" else "Uncategorized")
                     append(" • ")
                     append(FormatUtils.formatShortDate(transaction.transactionDateMillis))
                     if (transaction.bankAccountLabel.isNotBlank()) {
@@ -621,12 +643,12 @@ fun TransactionRowCard(
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "-${FormatUtils.formatCents(transaction.amountCents)}",
+                text = (if (isIncoming) "+" else "-") + FormatUtils.formatCents(transaction.amountCents),
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.SemiBold
                 ),
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (isIncoming) CategoryColor.EMERALD.accent else MaterialTheme.colorScheme.onSurface
             )
         }
     }

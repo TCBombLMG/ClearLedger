@@ -71,6 +71,7 @@ import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
 import com.example.data.model.KnownBankPresets
+import com.example.data.model.PaymentDirection
 import com.example.data.parser.FormatUtils
 import com.example.data.parser.ParsedBankPayment
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -426,10 +427,13 @@ fun AddOrEditTransactionSheet(
     existingTransaction: BudgetTransaction?,
     initialCategoryId: String?,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountCents: Long, dateMillis: Long, categoryId: String, note: String?) -> Unit,
+    onSave: (merchant: String, amountCents: Long, dateMillis: Long, categoryId: String, direction: PaymentDirection, note: String?) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var direction by remember(existingTransaction) {
+        mutableStateOf(existingTransaction?.resolvedDirection ?: PaymentDirection.OUTGOING)
+    }
     var merchant by remember(existingTransaction) {
         mutableStateOf(existingTransaction?.merchant.orEmpty())
     }
@@ -488,14 +492,47 @@ fun AddOrEditTransactionSheet(
 
             Spacer(Modifier.height(16.dp))
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PaymentDirection.entries.forEach { option ->
+                    val isSelected = direction == option
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            direction = option
+                            errorText = null
+                        },
+                        label = { Text(option.label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = if (option == PaymentDirection.INCOMING) {
+                                CategoryColor.EMERALD.container
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            selectedLabelColor = if (option == PaymentDirection.INCOMING) {
+                                CategoryColor.EMERALD.accent
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                        )
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
             OutlinedTextField(
                 value = merchant,
                 onValueChange = {
                     if (it.length <= 120) merchant = it
                     errorText = null
                 },
-                label = { Text("Merchant / Payee") },
-                placeholder = { Text("e.g., Tesco, Pret A Manger, Octopus Energy") },
+                label = { Text(if (direction == PaymentDirection.INCOMING) "Sender / Source" else "Merchant / Payee") },
+                placeholder = {
+                    Text(
+                        if (direction == PaymentDirection.INCOMING) "e.g., Employer Ltd, HMRC, Alex"
+                        else "e.g., Tesco, Pret A Manger, Octopus Energy"
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -522,13 +559,13 @@ fun AddOrEditTransactionSheet(
             Spacer(Modifier.height(16.dp))
 
             Text(
-                text = "Budget Category",
+                text = if (direction == PaymentDirection.INCOMING) "Category (optional for Money In)" else "Budget Category",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(8.dp))
 
-            if (categories.isEmpty()) {
+            if (categories.isEmpty() && direction == PaymentDirection.OUTGOING) {
                 Text(
                     text = "No budget categories yet. Create a category first in the Categories tab.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -539,6 +576,16 @@ fun AddOrEditTransactionSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (direction == PaymentDirection.INCOMING) {
+                        FilterChip(
+                            selected = selectedCategoryId.isBlank(),
+                            onClick = {
+                                selectedCategoryId = ""
+                                errorText = null
+                            },
+                            label = { Text("Money In (No Category)") }
+                        )
+                    }
                     categories.forEach { category ->
                         val selected = category.id == selectedCategoryId
                         FilterChip(
@@ -603,14 +650,15 @@ fun AddOrEditTransactionSheet(
                         val trimmed = merchant.trim()
                         val cents = FormatUtils.parseCurrencyToCents(amountInput)
                         when {
-                            trimmed.isEmpty() -> errorText = "Enter a merchant or payee name"
+                            trimmed.isEmpty() -> errorText = "Enter a merchant or sender name"
                             cents == null -> errorText = "Enter a valid payment amount greater than £0"
-                            selectedCategoryId.isBlank() -> errorText = "Select a budget category"
+                            direction == PaymentDirection.OUTGOING && selectedCategoryId.isBlank() -> errorText = "Select a budget category"
                             else -> onSave(
                                 trimmed,
                                 cents,
                                 existingTransaction?.transactionDateMillis ?: System.currentTimeMillis(),
-                                selectedCategoryId,
+                                if (direction == PaymentDirection.INCOMING) selectedCategoryId else selectedCategoryId,
+                                direction,
                                 note.trim().takeIf { it.isNotEmpty() }
                             )
                         }
@@ -1054,7 +1102,7 @@ fun LinkBankAlertsSheet(
 fun PasteOrShareAlertSheet(
     initialText: String,
     existingAccounts: List<BankAccount>,
-    onParseAlertText: (String) -> List<ParsedBankPayment>,
+    onParseAlertText: (String, String?) -> List<ParsedBankPayment>,
     onDismiss: () -> Unit,
     onConfirmQueue: (
         parsedPayments: List<ParsedBankPayment>,
@@ -1077,8 +1125,10 @@ fun PasteOrShareAlertSheet(
     var accountType by remember { mutableStateOf(AccountType.CHECKING) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val parsedPreview = remember(rawText) {
-        if (rawText.isBlank()) emptyList() else onParseAlertText(rawText)
+    val activeBankHint = selectedExistingAccount?.institutionName
+        ?: institutionName.trim().takeIf { it.isNotEmpty() }
+    val parsedPreview = remember(rawText, activeBankHint) {
+        if (rawText.isBlank()) emptyList() else onParseAlertText(rawText, activeBankHint)
     }
 
     ModalBottomSheet(
@@ -1153,19 +1203,22 @@ fun PasteOrShareAlertSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
+                        val detectedBank = parsedPreview.firstOrNull()?.detectedBankName
+                        val countLabel = if (parsedPreview.size == 1) "1 payment detected" else "${parsedPreview.size} payments detected"
                         Text(
-                            text = if (parsedPreview.size == 1) "1 payment detected" else "${parsedPreview.size} payments detected",
+                            text = if (!detectedBank.isNullOrBlank()) "$countLabel • $detectedBank rules" else countLabel,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Spacer(Modifier.height(6.dp))
                         parsedPreview.take(4).forEach { payment ->
+                            val isIncoming = payment.direction == PaymentDirection.INCOMING
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = payment.merchant,
+                                    text = if (isIncoming) "${payment.merchant} (Money In)" else payment.merchant,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     maxLines = 1,
@@ -1174,7 +1227,7 @@ fun PasteOrShareAlertSheet(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = FormatUtils.formatCents(payment.amountCents),
+                                    text = (if (isIncoming) "+" else "-") + FormatUtils.formatCents(payment.amountCents),
                                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -1278,7 +1331,7 @@ fun PasteOrShareAlertSheet(
                                 onConfirmQueue(
                                     parsedPreview,
                                     null,
-                                    "Bank Alert",
+                                    parsedPreview.firstOrNull()?.detectedBankName ?: "Bank Alert",
                                     accountType.label,
                                     parsedPreview.firstOrNull()?.cardMask ?: accountMask.trim(),
                                     accountType

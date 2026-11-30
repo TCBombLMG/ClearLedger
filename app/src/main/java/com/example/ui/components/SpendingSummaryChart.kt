@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
+import com.example.data.model.PaymentDirection
 import com.example.data.parser.FormatUtils
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.WarningAmber
@@ -105,7 +106,9 @@ object SpendingChartCalculator {
 
     fun buildChartData(overview: BudgetOverview): SpendingSummaryChartData {
         val knownCategoryIds = overview.categoryProgress.map { it.category.id }.toSet()
-        val uncategorizedTxns = overview.monthTransactions.filter { it.categoryId !in knownCategoryIds }
+        val uncategorizedTxns = overview.monthTransactions.filter {
+            it.resolvedDirection == PaymentDirection.OUTGOING && it.categoryId !in knownCategoryIds
+        }
         val uncategorizedSpent = uncategorizedTxns.sumOf { it.amountCents }
 
         val activeCategorySpent = overview.categoryProgress.sumOf { it.spentCents }

@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
+import com.example.data.model.CategoryColor
+import com.example.data.model.PaymentDirection
 import com.example.data.model.TransactionSourceType
 import com.example.data.model.UiState
 import com.example.data.parser.FormatUtils
@@ -54,6 +56,7 @@ fun ActivityScreen(
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var selectedDirectionFilter by remember { mutableStateOf<PaymentDirection?>(null) }
     var selectedSourceFilter by remember { mutableStateOf<TransactionSourceType?>(null) }
     val categoriesMap = remember(categories) { categories.associateBy { it.id } }
 
@@ -82,17 +85,19 @@ fun ActivityScreen(
                 transactionsState.data,
                 searchQuery,
                 selectedCategoryFilter,
+                selectedDirectionFilter,
                 selectedSourceFilter
             ) {
                 transactionsState.data.filter { txn ->
                     val matchesCategory = selectedCategoryFilter == null || txn.categoryId == selectedCategoryFilter
+                    val matchesDirection = selectedDirectionFilter == null || txn.resolvedDirection == selectedDirectionFilter
                     val matchesSource = selectedSourceFilter == null || txn.resolvedSourceType == selectedSourceFilter
                     val q = searchQuery.trim()
                     val matchesSearch = q.isEmpty() ||
                         txn.merchant.contains(q, ignoreCase = true) ||
                         txn.note.orEmpty().contains(q, ignoreCase = true) ||
                         txn.bankAccountLabel.contains(q, ignoreCase = true)
-                    matchesCategory && matchesSource && matchesSearch
+                    matchesCategory && matchesDirection && matchesSource && matchesSearch
                 }
             }
 
@@ -155,10 +160,22 @@ fun ActivityScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilterChip(
-                            selected = selectedSourceFilter == null,
-                            onClick = { selectedSourceFilter = null },
-                            label = { Text("All Sources") }
+                            selected = selectedDirectionFilter == null && selectedSourceFilter == null,
+                            onClick = {
+                                selectedDirectionFilter = null
+                                selectedSourceFilter = null
+                            },
+                            label = { Text("All") }
                         )
+                        PaymentDirection.entries.forEach { dir ->
+                            FilterChip(
+                                selected = selectedDirectionFilter == dir,
+                                onClick = {
+                                    selectedDirectionFilter = if (selectedDirectionFilter == dir) null else dir
+                                },
+                                label = { Text(dir.label) }
+                            )
+                        }
                         TransactionSourceType.entries.forEach { src ->
                             FilterChip(
                                 selected = selectedSourceFilter == src,
@@ -172,7 +189,8 @@ fun ActivityScreen(
                 }
 
                 item {
-                    val totalFiltered = filtered.sumOf { it.amountCents }
+                    val totalOut = filtered.filter { it.resolvedDirection == PaymentDirection.OUTGOING }.sumOf { it.amountCents }
+                    val totalIn = filtered.filter { it.resolvedDirection == PaymentDirection.INCOMING }.sumOf { it.amountCents }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -183,10 +201,21 @@ fun ActivityScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = FormatUtils.formatCents(totalFiltered),
-                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily)
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (totalIn > 0L) {
+                                Text(
+                                    text = "+${FormatUtils.formatCents(totalIn)}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = CategoryColor.EMERALD.accent
+                                )
+                            }
+                            if (totalOut > 0L || totalIn == 0L) {
+                                Text(
+                                    text = "-${FormatUtils.formatCents(totalOut)}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily)
+                                )
+                            }
+                        }
                     }
                 }
 

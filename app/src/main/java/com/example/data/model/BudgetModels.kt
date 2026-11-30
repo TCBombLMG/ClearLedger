@@ -56,6 +56,16 @@ enum class TransactionSourceType(val label: String) {
     }
 }
 
+enum class PaymentDirection(val label: String) {
+    OUTGOING("Paid Out"),
+    INCOMING("Money In");
+
+    companion object {
+        fun fromRaw(raw: String): PaymentDirection =
+            entries.firstOrNull { it.name == raw } ?: OUTGOING
+    }
+}
+
 enum class CategoryIcon(val label: String, val icon: ImageVector) {
     CART("Groceries", Icons.Rounded.ShoppingCart),
     RESTAURANT("Dining", Icons.Rounded.Restaurant),
@@ -161,12 +171,14 @@ data class PendingPayment(
     val bankAccountId: String = "",
     val bankAccountLabel: String = "",
     val sourceType: String = BankSourceType.STATEMENT.name,
+    val direction: String = PaymentDirection.OUTGOING.name,
     val externalPaymentId: String = "",
     val note: String? = null,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 ) {
     val resolvedSourceType: BankSourceType get() = BankSourceType.fromRaw(sourceType)
+    val resolvedDirection: PaymentDirection get() = PaymentDirection.fromRaw(direction)
 }
 
 data class BudgetTransaction(
@@ -179,10 +191,12 @@ data class BudgetTransaction(
     val bankAccountId: String = "",
     val bankAccountLabel: String = "",
     val sourceType: String = TransactionSourceType.MANUAL.name,
+    val direction: String = PaymentDirection.OUTGOING.name,
     val externalPaymentId: String = "",
     val note: String? = null,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 ) {
     val resolvedSourceType: TransactionSourceType get() = TransactionSourceType.fromRaw(sourceType)
+    val resolvedDirection: PaymentDirection get() = PaymentDirection.fromRaw(direction)
 }

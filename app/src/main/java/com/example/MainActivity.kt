@@ -462,7 +462,7 @@ fun ClearLedgerMainShell(
             existingTransaction = current,
             initialCategoryId = activityCategoryFilter,
             onDismiss = { showTransactionSheet = false },
-            onSave = { merchant, amountCents, dateMillis, categoryId, note ->
+            onSave = { merchant, amountCents, dateMillis, categoryId, direction, note ->
                 showTransactionSheet = false
                 if (current == null) {
                     budgetViewModel.addManualTransaction(
@@ -470,6 +470,7 @@ fun ClearLedgerMainShell(
                         amountCents = amountCents,
                         dateMillis = dateMillis,
                         categoryId = categoryId,
+                        direction = direction,
                         note = note
                     )
                 } else {
@@ -479,6 +480,7 @@ fun ClearLedgerMainShell(
                         amountCents = amountCents,
                         dateMillis = dateMillis,
                         categoryId = categoryId,
+                        direction = direction,
                         note = note
                     )
                 }

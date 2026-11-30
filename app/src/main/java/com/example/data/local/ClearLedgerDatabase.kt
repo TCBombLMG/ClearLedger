@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -11,9 +12,12 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.BankAccount
 import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
+import com.example.data.model.PaymentDirection
 import com.example.data.model.PendingPayment
 import kotlinx.coroutines.flow.Flow
 
@@ -75,6 +79,8 @@ data class PendingPaymentEntity(
     val bankAccountId: String,
     val bankAccountLabel: String,
     val sourceType: String,
+    @ColumnInfo(defaultValue = "OUTGOING")
+    val direction: String = PaymentDirection.OUTGOING.name,
     val externalPaymentId: String,
     val note: String?,
     val createdAtMillis: Long,
@@ -89,6 +95,7 @@ data class PendingPaymentEntity(
         bankAccountId = bankAccountId,
         bankAccountLabel = bankAccountLabel,
         sourceType = sourceType,
+        direction = direction,
         externalPaymentId = externalPaymentId,
         note = note,
         createdAtMillis = createdAtMillis,
@@ -107,6 +114,8 @@ data class TransactionEntity(
     val bankAccountId: String,
     val bankAccountLabel: String,
     val sourceType: String,
+    @ColumnInfo(defaultValue = "OUTGOING")
+    val direction: String = PaymentDirection.OUTGOING.name,
     val externalPaymentId: String,
     val note: String?,
     val createdAtMillis: Long,
@@ -122,6 +131,7 @@ data class TransactionEntity(
         bankAccountId = bankAccountId,
         bankAccountLabel = bankAccountLabel,
         sourceType = sourceType,
+        direction = direction,
         externalPaymentId = externalPaymentId,
         note = note,
         createdAtMillis = createdAtMillis,
@@ -190,7 +200,7 @@ interface ClearLedgerDao {
     suspend fun insertTransactions(transactions: List<TransactionEntity>)
 
     @Query(
-        "UPDATE transactions SET merchant = :merchant, amountCents = :amountCents, transactionDateMillis = :dateMillis, monthKey = :monthKey, categoryId = :categoryId, note = :note, updatedAtMillis = :updatedAtMillis WHERE id = :id"
+        "UPDATE transactions SET merchant = :merchant, amountCents = :amountCents, transactionDateMillis = :dateMillis, monthKey = :monthKey, categoryId = :categoryId, direction = :direction, note = :note, updatedAtMillis = :updatedAtMillis WHERE id = :id"
     )
     suspend fun updateTransaction(
         id: String,
@@ -199,6 +209,7 @@ interface ClearLedgerDao {
         dateMillis: Long,
         monthKey: String,
         categoryId: String,
+        direction: String,
         note: String?,
         updatedAtMillis: Long
     )
@@ -227,7 +238,7 @@ interface ClearLedgerDao {
         PendingPaymentEntity::class,
         TransactionEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class ClearLedgerDatabase : RoomDatabase() {
@@ -237,13 +248,23 @@ abstract class ClearLedgerDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: ClearLedgerDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pending_payments ADD COLUMN direction TEXT NOT NULL DEFAULT 'OUTGOING'")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN direction TEXT NOT NULL DEFAULT 'OUTGOING'")
+            }
+        }
+
         fun getInstance(context: Context): ClearLedgerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     ClearLedgerDatabase::class.java,
                     "clearledger_local.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

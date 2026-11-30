@@ -7,6 +7,7 @@ import com.example.data.local.PendingPaymentEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.model.AccountType
 import com.example.data.model.BankSourceType
+import com.example.data.model.PaymentDirection
 import com.example.data.model.TransactionSourceType
 import com.example.data.parser.BankStatementParser
 import com.example.data.repository.BudgetRepository
@@ -84,10 +85,10 @@ class LocalDatabaseTest {
             this.transactions.value = map.values.toList()
         }
         override suspend fun updateTransaction(
-            id: String, merchant: String, amountCents: Long, dateMillis: Long, monthKey: String, categoryId: String, note: String?, updatedAtMillis: Long
+            id: String, merchant: String, amountCents: Long, dateMillis: Long, monthKey: String, categoryId: String, direction: String, note: String?, updatedAtMillis: Long
         ) {
             transactions.value = transactions.value.map {
-                if (it.id == id) it.copy(merchant = merchant, amountCents = amountCents, transactionDateMillis = dateMillis, monthKey = monthKey, categoryId = categoryId, note = note, updatedAtMillis = updatedAtMillis)
+                if (it.id == id) it.copy(merchant = merchant, amountCents = amountCents, transactionDateMillis = dateMillis, monthKey = monthKey, categoryId = categoryId, direction = direction, note = note, updatedAtMillis = updatedAtMillis)
                 else it
             }
         }
@@ -180,6 +181,43 @@ class LocalDatabaseTest {
         val txns = repository.observeTransactions().first()
         assertEquals(1, txns.size)
         assertEquals(TransactionSourceType.NOTIFICATION, txns.first().resolvedSourceType)
+        assertEquals(PaymentDirection.OUTGOING, txns.first().resolvedDirection)
         assertEquals(1845L, txns.first().amountCents)
+    }
+
+    @Test
+    fun `incoming UK bank alert queues as INCOMING and records without requiring expense category`() = runTest {
+        val repository = BudgetRepository(dao = FakeClearLedgerDao())
+
+        val incomingAlerts = BankStatementParser.parseAlertOrStatementText(
+            "Faster Payment received: £2,500.00 from Employer Ltd."
+        )
+        assertEquals(1, incomingAlerts.size)
+        assertEquals(PaymentDirection.INCOMING, incomingAlerts.first().direction)
+
+        val queueResult = repository.queueAlertTextPayments(
+            parsedPayments = incomingAlerts,
+            existingAccount = null,
+            institutionName = "Starling Bank",
+            accountName = "Current Account",
+            accountMask = "1234",
+            accountType = AccountType.CHECKING,
+            sourceType = BankSourceType.NOTIFICATION,
+            categories = emptyList(),
+            existingPendingExternalIds = emptySet(),
+            existingTxnExternalIds = emptySet()
+        )
+        assertEquals(1, queueResult.getOrThrow().addedToPendingCount)
+
+        val pending = repository.observePendingPayments().first()
+        assertEquals(1, pending.size)
+        assertEquals(PaymentDirection.INCOMING, pending.first().resolvedDirection)
+        assertEquals("", pending.first().suggestedCategoryId)
+
+        repository.approvePendingPaymentToBudget(pending.first(), "").getOrThrow()
+        val txns = repository.observeTransactions().first()
+        assertEquals(1, txns.size)
+        assertEquals(PaymentDirection.INCOMING, txns.first().resolvedDirection)
+        assertEquals(250000L, txns.first().amountCents)
     }
 }

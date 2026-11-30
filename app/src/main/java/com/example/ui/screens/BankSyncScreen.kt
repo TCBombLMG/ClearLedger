@@ -77,6 +77,7 @@ import com.example.data.model.BankSourceType
 import com.example.data.model.BudgetCategory
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
+import com.example.data.model.PaymentDirection
 import com.example.data.model.PendingPayment
 import com.example.data.model.UiState
 import com.example.data.parser.FormatUtils
@@ -108,7 +109,7 @@ fun BankSyncScreen(
     ) -> Unit,
     onUnlinkBankAccount: (BankAccount) -> Unit,
     onParseStatement: (fileName: String, content: String) -> List<ParsedBankPayment>,
-    onParseAlertText: (String) -> List<ParsedBankPayment>,
+    onParseAlertText: (String, String?) -> List<ParsedBankPayment>,
     onConfirmStatementImport: (
         parsedPayments: List<ParsedBankPayment>,
         existingAccount: BankAccount?,
@@ -388,9 +389,9 @@ fun BankSyncScreen(
                         )
                         Text(
                             text = if (notificationAccessGranted) {
-                                "Incoming notifications from linked bank apps are parsed on-device."
+                                "Both money received and outgoing payment alerts from linked bank apps are parsed on-device."
                             } else {
-                                "Grant Notification Access so linked bank app purchase alerts queue automatically."
+                                "Grant Notification Access so linked bank notifications for incoming and outgoing payments queue automatically."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (notificationAccessGranted) {
@@ -431,7 +432,9 @@ fun BankSyncScreen(
                     text = "${stringResource(R.string.bank_pending_header)} (${pendingPayments.size})",
                     style = MaterialTheme.typography.titleLarge
                 )
-                if (pendingPayments.size > 1 && categories.isNotEmpty()) {
+                val canAddAll = pendingPayments.size > 1 &&
+                    (categories.isNotEmpty() || pendingPayments.all { it.resolvedDirection == PaymentDirection.INCOMING })
+                if (canAddAll) {
                     TextButton(
                         onClick = onApproveAllPending,
                         enabled = !isBusy,
@@ -585,10 +588,15 @@ private fun PendingPaymentReviewCard(
     onDismiss: () -> Unit,
     onCreateCategoryHint: () -> Unit
 ) {
-    var selectedCategoryId by remember(payment.id, payment.suggestedCategoryId, categories) {
+    val isIncoming = payment.resolvedDirection == PaymentDirection.INCOMING
+    var selectedCategoryId by remember(payment.id, payment.suggestedCategoryId, categories, isIncoming) {
         mutableStateOf(
-            payment.suggestedCategoryId.takeIf { categoriesById.containsKey(it) }
-                ?: categories.firstOrNull()?.id.orEmpty()
+            if (isIncoming) {
+                payment.suggestedCategoryId.takeIf { categoriesById.containsKey(it) }.orEmpty()
+            } else {
+                payment.suggestedCategoryId.takeIf { categoriesById.containsKey(it) }
+                    ?: categories.firstOrNull()?.id.orEmpty()
+            }
         )
     }
     var dropdownExpanded by remember { mutableStateOf(false) }
@@ -610,17 +618,34 @@ private fun PendingPaymentReviewCard(
             ) {
                 CategoryIconBadge(
                     icon = selectedCategory?.resolvedIcon ?: CategoryIcon.BANK,
-                    color = selectedCategory?.resolvedColor ?: CategoryColor.SLATE,
+                    color = if (isIncoming && selectedCategory == null) CategoryColor.EMERALD else (selectedCategory?.resolvedColor ?: CategoryColor.SLATE),
                     sizeDp = 42
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = payment.merchant,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = payment.merchant,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = if (isIncoming) CategoryColor.EMERALD.container else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = payment.resolvedDirection.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isIncoming) CategoryColor.EMERALD.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = "${FormatUtils.formatDate(payment.paymentDateMillis)} • ${payment.bankAccountLabel}",
                         style = MaterialTheme.typography.bodySmall,
@@ -631,11 +656,12 @@ private fun PendingPaymentReviewCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = FormatUtils.formatCents(payment.amountCents),
+                    text = (if (isIncoming) "+" else "-") + FormatUtils.formatCents(payment.amountCents),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold
-                    )
+                    ),
+                    color = if (isIncoming) CategoryColor.EMERALD.accent else MaterialTheme.colorScheme.onSurface
                 )
             }
 
@@ -657,7 +683,7 @@ private fun PendingPaymentReviewCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (categories.isEmpty()) {
+                if (categories.isEmpty() && !isIncoming) {
                     OutlinedButton(
                         onClick = onCreateCategoryHint,
                         modifier = Modifier.weight(1f)
@@ -673,7 +699,8 @@ private fun PendingPaymentReviewCard(
                                 .height(48.dp)
                         ) {
                             Text(
-                                text = selectedCategory?.name ?: "Choose Category",
+                                text = selectedCategory?.name
+                                    ?: if (isIncoming) "Money In (No Category)" else "Choose Category",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -687,6 +714,16 @@ private fun PendingPaymentReviewCard(
                             expanded = dropdownExpanded,
                             onDismissRequest = { dropdownExpanded = false }
                         ) {
+                            if (isIncoming) {
+                                DropdownMenuItem(
+                                    text = { Text("Money In (No Category)") },
+                                    onClick = {
+                                        selectedCategoryId = ""
+                                        dropdownExpanded = false
+                                        onSelectCategory("")
+                                    }
+                                )
+                            }
                             categories.forEach { cat ->
                                 DropdownMenuItem(
                                     text = { Text(cat.name) },
@@ -709,14 +746,14 @@ private fun PendingPaymentReviewCard(
 
                     Button(
                         onClick = { onAddToBudget(selectedCategoryId) },
-                        enabled = !isBusy && selectedCategoryId.isNotBlank(),
+                        enabled = !isBusy && (isIncoming || selectedCategoryId.isNotBlank()),
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("approve_pending_button_${payment.id}")
                     ) {
                         Icon(Icons.Rounded.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Add")
+                        Text(if (isIncoming) "Record" else "Add")
                     }
                 }
 

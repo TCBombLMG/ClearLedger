@@ -45,6 +45,9 @@ object BudgetCoachSanitizer {
                     "${FormatUtils.formatCents(overview.totalBudgetCents)} total budget " +
                     "(${(overview.overallRatio * 100).toInt()}% used)"
             )
+            if (overview.totalIncomeCents > 0L) {
+                appendLine("Money received into banks: ${FormatUtils.formatCents(overview.totalIncomeCents)}")
+            }
             appendLine("Anonymized category totals (no merchants, banks, or personal details):")
             overview.categoryProgress.forEach { item ->
                 val pct = (item.ratio * 100).toInt()
