@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -20,10 +21,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PieChart
@@ -56,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,11 +70,13 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.UiState
 import com.example.data.repository.BudgetRepository
+import com.example.security.configureAppCheck
 import com.example.ui.components.AddOrEditCategorySheet
 import com.example.ui.components.AddOrEditTransactionSheet
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.BankSyncScreen
 import com.example.ui.screens.CategoriesScreen
+import com.example.ui.screens.CoachScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.theme.ClearLedgerTheme
 import com.example.ui.viewmodel.BudgetViewModel
@@ -105,24 +111,53 @@ enum class MainTab(
         selectedIcon = Icons.AutoMirrored.Rounded.ReceiptLong,
         unselectedIcon = Icons.AutoMirrored.Outlined.ReceiptLong,
         testTag = "nav_activity"
+    ),
+    COACH(
+        labelRes = R.string.nav_coach,
+        selectedIcon = Icons.Rounded.AutoAwesome,
+        unselectedIcon = Icons.Outlined.AutoAwesome,
+        testTag = "nav_coach"
     )
 }
 
 class MainActivity : ComponentActivity() {
+    private val sharedIntentTextState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
+        extractSharedText(intent)?.let { sharedIntentTextState.value = it }
         setContent {
             ClearLedgerTheme {
-                ClearLedgerMainShell()
+                ClearLedgerMainShell(
+                    incomingSharedText = sharedIntentTextState.value,
+                    onConsumedActivityIntent = { sharedIntentTextState.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSharedText(intent)?.let { sharedIntentTextState.value = it }
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            return intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        return null
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ClearLedgerMainShell() {
+fun ClearLedgerMainShell(
+    incomingSharedText: String? = null,
+    onConsumedActivityIntent: () -> Unit = {}
+) {
     val budgetViewModel: BudgetViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -139,9 +174,12 @@ fun ClearLedgerMainShell() {
     val pendingPaymentsState by budgetViewModel.pendingPaymentsState.collectAsStateWithLifecycle()
     val transactionsState by budgetViewModel.transactionsState.collectAsStateWithLifecycle()
     val overviewState by budgetViewModel.overviewState.collectAsStateWithLifecycle()
-    val plaidInstitutionsState by budgetViewModel.plaidInstitutions.collectAsStateWithLifecycle()
+    val sharedIncomingText by budgetViewModel.sharedIncomingText.collectAsStateWithLifecycle()
     val isBusy by budgetViewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by budgetViewModel.statusBanner.collectAsStateWithLifecycle()
+    val coachMessages by budgetViewModel.coachMessages.collectAsStateWithLifecycle()
+    val coachUiState by budgetViewModel.coachUiState.collectAsStateWithLifecycle()
+    val shareAnonymizedTotals by budgetViewModel.shareAnonymizedTotals.collectAsStateWithLifecycle()
 
     val categories = (categoriesState as? UiState.Success)?.data.orEmpty()
     val categoriesMap = remember(categories) { categories.associateBy { it.id } }
@@ -158,6 +196,14 @@ fun ClearLedgerMainShell() {
 
     val snackbarHostState = remember { SnackbarHostState() }
     val snackbarScope = rememberCoroutineScope()
+
+    LaunchedEffect(incomingSharedText) {
+        if (!incomingSharedText.isNullOrBlank()) {
+            budgetViewModel.consumeSharedIncomingText(incomingSharedText)
+            activeTab = MainTab.BANK_SYNC
+            onConsumedActivityIntent()
+        }
+    }
 
     LaunchedEffect(statusBanner) {
         val message = statusBanner ?: return@LaunchedEffect
@@ -230,7 +276,14 @@ fun ClearLedgerMainShell() {
                                         pendingCount = pendingCount
                                     )
                                 },
-                                label = { Text(stringResource(tab.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(tab.labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
@@ -305,6 +358,7 @@ fun ClearLedgerMainShell() {
                                     activityCategoryFilter = catId
                                     activeTab = MainTab.ACTIVITY
                                 },
+                                onNavigateToCoach = { activeTab = MainTab.COACH },
                                 onAddStarterCategories = budgetViewModel::addStarterCategories,
                                 onAddManualPayment = {
                                     if (categories.isEmpty()) {
@@ -324,18 +378,20 @@ fun ClearLedgerMainShell() {
                                 bankAccountsState = bankAccountsState,
                                 pendingPaymentsState = pendingPaymentsState,
                                 categories = categories,
-                                plaidInstitutionsState = plaidInstitutionsState,
+                                sharedIncomingText = sharedIncomingText,
                                 isBusy = isBusy,
-                                onSearchPlaidInstitutions = budgetViewModel::searchPlaidInstitutions,
-                                onLinkPlaidInstitution = budgetViewModel::linkPlaidInstitution,
-                                onSyncPlaidAccount = { acc -> budgetViewModel.syncPlaidAccount(acc) },
+                                onConsumeSharedIncomingText = budgetViewModel::clearSharedIncomingText,
+                                onLinkNotificationBank = budgetViewModel::linkNotificationBank,
                                 onUnlinkBankAccount = budgetViewModel::unlinkBankAccount,
                                 onParseStatement = budgetViewModel::parseStatementContent,
+                                onParseAlertText = budgetViewModel::parseAlertOrStatementText,
                                 onConfirmStatementImport = budgetViewModel::importParsedPayments,
+                                onConfirmAlertTextQueue = budgetViewModel::importAlertTextPayments,
                                 onUpdatePendingCategory = budgetViewModel::updatePendingPaymentCategory,
                                 onApprovePendingPayment = budgetViewModel::approvePendingPayment,
                                 onApproveAllPending = budgetViewModel::approveAllPendingPayments,
                                 onDismissPendingPayment = budgetViewModel::dismissPendingPayment,
+                                onShowStatusMessage = budgetViewModel::showStatusMessage,
                                 onCreateCategoryHint = { activeTab = MainTab.CATEGORIES }
                             )
                             MainTab.CATEGORIES -> CategoriesScreen(
@@ -360,6 +416,15 @@ fun ClearLedgerMainShell() {
                                     editingTransaction = txn
                                     showTransactionSheet = true
                                 }
+                            )
+                            MainTab.COACH -> CoachScreen(
+                                overviewState = overviewState,
+                                messages = coachMessages,
+                                coachState = coachUiState,
+                                shareAnonymizedTotals = shareAnonymizedTotals,
+                                onToggleShareTotals = budgetViewModel::setShareAnonymizedTotals,
+                                onAskQuestion = budgetViewModel::askBudgetCoach,
+                                onClearConversation = budgetViewModel::clearCoachConversation
                             )
                         }
                     }

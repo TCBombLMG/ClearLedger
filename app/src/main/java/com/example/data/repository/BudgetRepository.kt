@@ -19,25 +19,10 @@ import com.example.data.model.TransactionSourceType
 import com.example.data.parser.CategoryAutoMatcher
 import com.example.data.parser.FormatUtils
 import com.example.data.parser.ParsedBankPayment
-import com.example.data.remote.PlaidAccountsGetRequest
-import com.example.data.remote.PlaidApiService
-import com.example.data.remote.PlaidCredentials
-import com.example.data.remote.PlaidEnvironment
-import com.example.data.remote.PlaidExchangeTokenRequest
-import com.example.data.remote.PlaidInstitution
-import com.example.data.remote.PlaidInstitutionsGetRequest
-import com.example.data.remote.PlaidInstitutionsSearchRequest
-import com.example.data.remote.PlaidSandboxPublicTokenRequest
-import com.example.data.remote.PlaidTransactionsGetRequest
-import com.example.data.security.SecureBankTokenStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
-import kotlin.math.roundToLong
 
 data class BankSyncSummary(
     val addedToPendingCount: Int,
@@ -45,12 +30,10 @@ data class BankSyncSummary(
 )
 
 class BudgetRepository(
-    private val dao: ClearLedgerDao,
-    private val tokenStore: SecureBankTokenStore
+    private val dao: ClearLedgerDao
 ) {
     constructor(context: Context) : this(
-        dao = ClearLedgerDatabase.getInstance(context.applicationContext).clearLedgerDao(),
-        tokenStore = SecureBankTokenStore(context.applicationContext)
+        dao = ClearLedgerDatabase.getInstance(context.applicationContext).clearLedgerDao()
     )
 
     fun observeCategories(): Flow<List<BudgetCategory>> =
@@ -117,14 +100,14 @@ class BudgetRepository(
     suspend fun addStarterCategories(existingNames: Set<String>): Result<Int> = runCatchingResult {
         val now = System.currentTimeMillis()
         val starters = listOf(
-            Triple("Groceries", 65000L, CategoryIcon.CART to CategoryColor.EMERALD),
-            Triple("Dining", 30000L, CategoryIcon.RESTAURANT to CategoryColor.TERRACOTTA),
-            Triple("Transport", 25000L, CategoryIcon.CAR to CategoryColor.COBALT),
-            Triple("Utilities", 22000L, CategoryIcon.BOLT to CategoryColor.TEAL),
-            Triple("Housing", 180000L, CategoryIcon.HOME to CategoryColor.SLATE),
-            Triple("Shopping", 25000L, CategoryIcon.BAG to CategoryColor.PLUM),
-            Triple("Entertainment", 15000L, CategoryIcon.MOVIE to CategoryColor.INDIGO),
-            Triple("Health", 18000L, CategoryIcon.HEART to CategoryColor.ROSE)
+            Triple("Groceries", 45000L, CategoryIcon.CART to CategoryColor.EMERALD),
+            Triple("Dining", 20000L, CategoryIcon.RESTAURANT to CategoryColor.TERRACOTTA),
+            Triple("Transport", 18000L, CategoryIcon.CAR to CategoryColor.COBALT),
+            Triple("Utilities", 20000L, CategoryIcon.BOLT to CategoryColor.TEAL),
+            Triple("Housing", 120000L, CategoryIcon.HOME to CategoryColor.SLATE),
+            Triple("Shopping", 15000L, CategoryIcon.BAG to CategoryColor.PLUM),
+            Triple("Entertainment", 10000L, CategoryIcon.MOVIE to CategoryColor.INDIGO),
+            Triple("Health", 10000L, CategoryIcon.HEART to CategoryColor.ROSE)
         ).filter { (name, _, _) -> existingNames.none { it.equals(name, ignoreCase = true) } }
 
         if (starters.isEmpty()) return@runCatchingResult 0
@@ -223,7 +206,7 @@ class BudgetRepository(
         require(chosenCategoryId.isNotBlank()) { "Select a category before adding to budget." }
         val now = System.currentTimeMillis()
         val sourceType = when (payment.resolvedSourceType) {
-            BankSourceType.PLAID -> TransactionSourceType.PLAID.name
+            BankSourceType.NOTIFICATION -> TransactionSourceType.NOTIFICATION.name
             BankSourceType.STATEMENT -> TransactionSourceType.STATEMENT.name
         }
         dao.promotePendingToTransaction(
@@ -256,7 +239,7 @@ class BudgetRepository(
             val catId = payment.suggestedCategoryId.ifBlank { fallbackCategoryId }
             if (catId.isBlank()) return@mapNotNull null
             val sourceType = when (payment.resolvedSourceType) {
-                BankSourceType.PLAID -> TransactionSourceType.PLAID.name
+                BankSourceType.NOTIFICATION -> TransactionSourceType.NOTIFICATION.name
                 BankSourceType.STATEMENT -> TransactionSourceType.STATEMENT.name
             }
             payment.id to TransactionEntity(
@@ -283,6 +266,36 @@ class BudgetRepository(
         dao.deletePendingPayment(paymentId)
     }
 
+    suspend fun linkNotificationBankAccount(
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType,
+        packageFilter: String?
+    ): Result<Unit> = runCatchingResult {
+        val cleanInst = institutionName.trim().take(80)
+        val cleanAcc = accountName.trim().ifBlank { accountType.label }.take(80)
+        val cleanMask = accountMask.trim().filter { it.isDigit() }.takeLast(4)
+        val cleanPackage = packageFilter?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
+        require(cleanInst.isNotEmpty()) { "Bank or wallet name is required." }
+
+        val now = System.currentTimeMillis()
+        dao.insertBankAccount(
+            BankAccountEntity(
+                id = UUID.randomUUID().toString(),
+                institutionName = cleanInst,
+                accountName = cleanAcc,
+                accountMask = cleanMask,
+                accountType = accountType.name,
+                sourceType = BankSourceType.NOTIFICATION.name,
+                externalAccountId = cleanPackage,
+                lastSyncedAtMillis = null,
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+        )
+    }
+
     suspend fun saveStatementBankAndQueuePayments(
         institutionName: String,
         accountName: String,
@@ -292,42 +305,18 @@ class BudgetRepository(
         categories: List<BudgetCategory>,
         existingPendingExternalIds: Set<String>,
         existingTxnExternalIds: Set<String>
-    ): Result<BankSyncSummary> = runCatchingResult {
-        val cleanInst = institutionName.trim().take(80)
-        val cleanAcc = accountName.trim().take(80)
-        val cleanMask = accountMask.trim().filter { it.isDigit() }.takeLast(4)
-        require(cleanInst.isNotEmpty()) { "Bank name is required." }
-        require(cleanAcc.isNotEmpty()) { "Account name is required." }
-
-        val now = System.currentTimeMillis()
-        val accountId = UUID.randomUUID().toString()
-        val label = if (cleanMask.isNotBlank()) "$cleanInst •••• $cleanMask" else "$cleanInst $cleanAcc"
-
-        dao.insertBankAccount(
-            BankAccountEntity(
-                id = accountId,
-                institutionName = cleanInst,
-                accountName = cleanAcc,
-                accountMask = cleanMask,
-                accountType = accountType.name,
-                sourceType = BankSourceType.STATEMENT.name,
-                externalAccountId = null,
-                lastSyncedAtMillis = now,
-                createdAtMillis = now,
-                updatedAtMillis = now
-            )
-        )
-
-        queueParsedPayments(
-            bankAccountId = accountId,
-            bankAccountLabel = label.take(80),
-            sourceType = BankSourceType.STATEMENT,
-            parsedPayments = parsedPayments,
-            categories = categories,
-            existingPendingExternalIds = existingPendingExternalIds,
-            existingTxnExternalIds = existingTxnExternalIds
-        )
-    }
+    ): Result<BankSyncSummary> = queueAlertTextPayments(
+        parsedPayments = parsedPayments,
+        existingAccount = null,
+        institutionName = institutionName,
+        accountName = accountName,
+        accountMask = accountMask,
+        accountType = accountType,
+        sourceType = BankSourceType.STATEMENT,
+        categories = categories,
+        existingPendingExternalIds = existingPendingExternalIds,
+        existingTxnExternalIds = existingTxnExternalIds
+    )
 
     suspend fun importStatementToExistingAccount(
         account: BankAccount,
@@ -335,215 +324,80 @@ class BudgetRepository(
         categories: List<BudgetCategory>,
         existingPendingExternalIds: Set<String>,
         existingTxnExternalIds: Set<String>
-    ): Result<BankSyncSummary> = runCatchingResult {
-        val summary = queueParsedPayments(
-            bankAccountId = account.id,
-            bankAccountLabel = account.displayLabel.take(80),
-            sourceType = BankSourceType.STATEMENT,
-            parsedPayments = parsedPayments,
-            categories = categories,
-            existingPendingExternalIds = existingPendingExternalIds,
-            existingTxnExternalIds = existingTxnExternalIds
-        )
-        dao.updateBankAccountSyncTime(account.id, System.currentTimeMillis())
-        summary
-    }
+    ): Result<BankSyncSummary> = queueAlertTextPayments(
+        parsedPayments = parsedPayments,
+        existingAccount = account,
+        institutionName = account.institutionName,
+        accountName = account.accountName,
+        accountMask = account.accountMask,
+        accountType = account.resolvedAccountType,
+        sourceType = account.resolvedSourceType,
+        categories = categories,
+        existingPendingExternalIds = existingPendingExternalIds,
+        existingTxnExternalIds = existingTxnExternalIds
+    )
 
-    suspend fun fetchPlaidInstitutions(
-        query: String,
-        environment: PlaidEnvironment = PlaidEnvironment.SANDBOX
-    ): Result<List<PlaidInstitution>> = runCatchingResult {
-        check(PlaidCredentials.isConfigured()) {
-            "Plaid API credentials are not configured. Set PLAID_CLIENT_ID and PLAID_SECRET in the AI Studio Secrets panel, or use Import CSV / OFX."
-        }
-        val api = PlaidApiService.create(environment)
-        val response = if (query.isBlank()) {
-            api.getInstitutions(
-                PlaidInstitutionsGetRequest(
-                    clientId = PlaidCredentials.clientId(),
-                    secret = PlaidCredentials.secret(),
-                    count = 20
-                )
-            )
-        } else {
-            api.searchInstitutions(
-                PlaidInstitutionsSearchRequest(
-                    clientId = PlaidCredentials.clientId(),
-                    secret = PlaidCredentials.secret(),
-                    query = query.trim()
-                )
-            )
-        }
-        check(response.isSuccessful) {
-            "Plaid returned HTTP ${response.code()}: ${response.message()}"
-        }
-        response.body()?.institutions.orEmpty()
-    }
-
-    suspend fun linkPlaidInstitutionAndSync(
-        institution: PlaidInstitution,
-        categories: List<BudgetCategory>,
-        existingPendingExternalIds: Set<String>,
-        existingTxnExternalIds: Set<String>,
-        environment: PlaidEnvironment = PlaidEnvironment.SANDBOX
-    ): Result<BankSyncSummary> = runCatchingResult {
-        check(PlaidCredentials.isConfigured()) {
-            "Plaid API credentials are not configured. Add PLAID_CLIENT_ID and PLAID_SECRET in the Secrets panel."
-        }
-
-        val api = PlaidApiService.create(environment)
-        val publicTokenRes = api.createSandboxPublicToken(
-            PlaidSandboxPublicTokenRequest(
-                clientId = PlaidCredentials.clientId(),
-                secret = PlaidCredentials.secret(),
-                institutionId = institution.institutionId
-            )
-        )
-        val publicToken = publicTokenRes.body()?.publicToken
-            ?: error("Failed to initialize Plaid bank link (${publicTokenRes.code()}).")
-
-        val exchangeRes = api.exchangePublicToken(
-            PlaidExchangeTokenRequest(
-                clientId = PlaidCredentials.clientId(),
-                secret = PlaidCredentials.secret(),
-                publicToken = publicToken
-            )
-        )
-        val accessToken = exchangeRes.body()?.accessToken
-            ?: error("Failed to exchange Plaid token (${exchangeRes.code()}).")
-
-        val accountsRes = api.getAccounts(
-            PlaidAccountsGetRequest(
-                clientId = PlaidCredentials.clientId(),
-                secret = PlaidCredentials.secret(),
-                accessToken = accessToken
-            )
-        )
-        val primaryAccount = accountsRes.body()?.accounts.orEmpty().firstOrNull()
-        val accType = when (primaryAccount?.type?.lowercase(Locale.US)) {
-            "depository" -> if (primaryAccount.subtype.equals("savings", ignoreCase = true)) AccountType.SAVINGS else AccountType.CHECKING
-            "credit" -> AccountType.CREDIT
-            else -> AccountType.OTHER
-        }
-        val mask = primaryAccount?.mask.orEmpty().take(10)
-        val accName = (primaryAccount?.name ?: "Linked Account").take(80)
-        val instName = institution.name.ifBlank { "Linked Bank" }.take(80)
-        val accountId = UUID.randomUUID().toString()
-        val now = System.currentTimeMillis()
-
-        dao.insertBankAccount(
-            BankAccountEntity(
-                id = accountId,
-                institutionName = instName,
-                accountName = accName,
-                accountMask = mask,
-                accountType = accType.name,
-                sourceType = BankSourceType.PLAID.name,
-                externalAccountId = primaryAccount?.accountId?.take(120),
-                lastSyncedAtMillis = now,
-                createdAtMillis = now,
-                updatedAtMillis = now
-            )
-        )
-
-        tokenStore.saveAccessToken(LOCAL_USER_SCOPE, accountId, accessToken)
-
-        fetchAndQueuePlaidTransactions(
-            api = api,
-            accessToken = accessToken,
-            bankAccountId = accountId,
-            bankAccountLabel = if (mask.isNotBlank()) "$instName •••• $mask" else "$instName $accName",
-            categories = categories,
-            existingPendingExternalIds = existingPendingExternalIds,
-            existingTxnExternalIds = existingTxnExternalIds
-        )
-    }
-
-    suspend fun syncPlaidBankAccount(
-        account: BankAccount,
-        categories: List<BudgetCategory>,
-        existingPendingExternalIds: Set<String>,
-        existingTxnExternalIds: Set<String>,
-        environment: PlaidEnvironment = PlaidEnvironment.SANDBOX
-    ): Result<BankSyncSummary> = runCatchingResult {
-        check(PlaidCredentials.isConfigured()) {
-            "Plaid credentials missing in Secrets panel."
-        }
-        val accessToken = tokenStore.getAccessToken(LOCAL_USER_SCOPE, account.id)
-            ?: error("On-device encrypted bank token not found. Re-link this institution.")
-
-        val api = PlaidApiService.create(environment)
-        val summary = fetchAndQueuePlaidTransactions(
-            api = api,
-            accessToken = accessToken,
-            bankAccountId = account.id,
-            bankAccountLabel = account.displayLabel.take(80),
-            categories = categories,
-            existingPendingExternalIds = existingPendingExternalIds,
-            existingTxnExternalIds = existingTxnExternalIds
-        )
-        dao.updateBankAccountSyncTime(account.id, System.currentTimeMillis())
-        summary
-    }
-
-    suspend fun unlinkBankAccount(accountId: String): Result<Unit> = runCatchingResult {
-        tokenStore.removeAccessToken(LOCAL_USER_SCOPE, accountId)
-        dao.deleteBankAccount(accountId)
-    }
-
-    private suspend fun fetchAndQueuePlaidTransactions(
-        api: PlaidApiService,
-        accessToken: String,
-        bankAccountId: String,
-        bankAccountLabel: String,
+    suspend fun queueAlertTextPayments(
+        parsedPayments: List<ParsedBankPayment>,
+        existingAccount: BankAccount?,
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType,
+        sourceType: BankSourceType,
         categories: List<BudgetCategory>,
         existingPendingExternalIds: Set<String>,
         existingTxnExternalIds: Set<String>
-    ): BankSyncSummary {
-        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val endMillis = System.currentTimeMillis()
-        val startMillis = endMillis - 30L * 24 * 60 * 60 * 1000
-        val res = api.getTransactions(
-            PlaidTransactionsGetRequest(
-                clientId = PlaidCredentials.clientId(),
-                secret = PlaidCredentials.secret(),
-                accessToken = accessToken,
-                startDate = dateFormat.format(Date(startMillis)),
-                endDate = dateFormat.format(Date(endMillis))
+    ): Result<BankSyncSummary> = runCatchingResult {
+        val now = System.currentTimeMillis()
+        if (existingAccount != null) {
+            val summary = queueParsedPayments(
+                bankAccountId = existingAccount.id,
+                bankAccountLabel = existingAccount.displayLabel.take(80),
+                sourceType = sourceType,
+                parsedPayments = parsedPayments,
+                categories = categories,
+                existingPendingExternalIds = existingPendingExternalIds,
+                existingTxnExternalIds = existingTxnExternalIds
             )
-        )
-        check(res.isSuccessful) { "Plaid transactions sync failed (${res.code()})." }
+            dao.updateBankAccountSyncTime(existingAccount.id, now)
+            summary
+        } else {
+            val cleanInst = institutionName.trim().ifBlank { "Bank Alert" }.take(80)
+            val cleanAcc = accountName.trim().ifBlank { accountType.label }.take(80)
+            val cleanMask = accountMask.trim().filter { it.isDigit() }.takeLast(4)
+            val accountId = UUID.randomUUID().toString()
+            val label = if (cleanMask.isNotBlank()) "$cleanInst •••• $cleanMask" else "$cleanInst $cleanAcc"
 
-        val parsed = res.body()?.transactions.orEmpty()
-            .filter { it.amount > 0.0 }
-            .mapNotNull { tx ->
-                val cents = (tx.amount * 100.0).roundToLong()
-                if (cents !in 1L..1_000_000_000L) return@mapNotNull null
-                val millis = try {
-                    dateFormat.parse(tx.date)?.time
-                } catch (_: Exception) {
-                    null
-                } ?: System.currentTimeMillis()
-                val merchant = (tx.merchantName ?: tx.name).ifBlank { "Bank Payment" }.take(120)
-                val catHint = tx.category?.joinToString(" ")
-                ParsedBankPayment(
-                    merchant = merchant,
-                    amountCents = cents,
-                    paymentDateMillis = millis,
-                    externalPaymentId = tx.transactionId.take(160),
-                    note = catHint?.take(200)
+            dao.insertBankAccount(
+                BankAccountEntity(
+                    id = accountId,
+                    institutionName = cleanInst,
+                    accountName = cleanAcc,
+                    accountMask = cleanMask,
+                    accountType = accountType.name,
+                    sourceType = sourceType.name,
+                    externalAccountId = null,
+                    lastSyncedAtMillis = now,
+                    createdAtMillis = now,
+                    updatedAtMillis = now
                 )
-            }
+            )
 
-        return queueParsedPayments(
-            bankAccountId = bankAccountId,
-            bankAccountLabel = bankAccountLabel,
-            sourceType = BankSourceType.PLAID,
-            parsedPayments = parsed,
-            categories = categories,
-            existingPendingExternalIds = existingPendingExternalIds,
-            existingTxnExternalIds = existingTxnExternalIds
-        )
+            queueParsedPayments(
+                bankAccountId = accountId,
+                bankAccountLabel = label.take(80),
+                sourceType = sourceType,
+                parsedPayments = parsedPayments,
+                categories = categories,
+                existingPendingExternalIds = existingPendingExternalIds,
+                existingTxnExternalIds = existingTxnExternalIds
+            )
+        }
+    }
+
+    suspend fun unlinkBankAccount(accountId: String): Result<Unit> = runCatchingResult {
+        dao.deleteBankAccount(accountId)
     }
 
     private suspend fun queueParsedPayments(
@@ -599,9 +453,5 @@ class BudgetRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
-    }
-
-    private companion object {
-        const val LOCAL_USER_SCOPE = "local_device"
     }
 }

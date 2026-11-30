@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -22,11 +24,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
@@ -45,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,7 +67,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AccountType
 import com.example.data.model.BankAccount
 import com.example.data.model.BankSourceType
 import com.example.data.model.BudgetCategory
@@ -71,11 +81,11 @@ import com.example.data.model.PendingPayment
 import com.example.data.model.UiState
 import com.example.data.parser.FormatUtils
 import com.example.data.parser.ParsedBankPayment
-import com.example.data.remote.PlaidEnvironment
-import com.example.data.remote.PlaidInstitution
+import com.example.service.BankPaymentNotificationListener
 import com.example.ui.components.BankStatementImportSheet
 import com.example.ui.components.CategoryIconBadge
-import com.example.ui.components.PlaidLinkSheet
+import com.example.ui.components.LinkBankAlertsSheet
+import com.example.ui.components.PasteOrShareAlertSheet
 import com.example.ui.theme.JetBrainsMonoFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -86,34 +96,66 @@ fun BankSyncScreen(
     bankAccountsState: UiState<List<BankAccount>>,
     pendingPaymentsState: UiState<List<PendingPayment>>,
     categories: List<BudgetCategory>,
-    plaidInstitutionsState: UiState<List<PlaidInstitution>>?,
+    sharedIncomingText: String?,
     isBusy: Boolean,
-    onSearchPlaidInstitutions: (String, PlaidEnvironment) -> Unit,
-    onLinkPlaidInstitution: (PlaidInstitution, PlaidEnvironment) -> Unit,
-    onSyncPlaidAccount: (BankAccount) -> Unit,
+    onConsumeSharedIncomingText: () -> Unit,
+    onLinkNotificationBank: (
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType,
+        packageFilter: String?
+    ) -> Unit,
     onUnlinkBankAccount: (BankAccount) -> Unit,
     onParseStatement: (fileName: String, content: String) -> List<ParsedBankPayment>,
+    onParseAlertText: (String) -> List<ParsedBankPayment>,
     onConfirmStatementImport: (
         parsedPayments: List<ParsedBankPayment>,
         existingAccount: BankAccount?,
         institutionName: String,
         accountName: String,
         accountMask: String,
-        accountType: com.example.data.model.AccountType
+        accountType: AccountType
+    ) -> Unit,
+    onConfirmAlertTextQueue: (
+        parsedPayments: List<ParsedBankPayment>,
+        existingAccount: BankAccount?,
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType
     ) -> Unit,
     onUpdatePendingCategory: (paymentId: String, categoryId: String) -> Unit,
     onApprovePendingPayment: (PendingPayment, String) -> Unit,
     onApproveAllPending: () -> Unit,
     onDismissPendingPayment: (String) -> Unit,
+    onShowStatusMessage: (String) -> Unit,
     onCreateCategoryHint: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var showPlaidSheet by remember { mutableStateOf(false) }
+    var notificationAccessGranted by remember {
+        mutableStateOf(BankPaymentNotificationListener.isNotificationAccessEnabled(context))
+    }
+    val listenerConnected by BankPaymentNotificationListener.isConnected.collectAsStateWithLifecycle()
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notificationAccessGranted = BankPaymentNotificationListener.isNotificationAccessEnabled(context)
+    }
+
+    var showLinkBankAlertsSheet by remember { mutableStateOf(false) }
+    var pasteSheetInitialText by remember { mutableStateOf<String?>(null) }
     var statementImportPayload by remember { mutableStateOf<Pair<String, List<ParsedBankPayment>>?>(null) }
     var statementReadError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(sharedIncomingText) {
+        if (!sharedIncomingText.isNullOrBlank()) {
+            pasteSheetInitialText = sharedIncomingText
+            onConsumeSharedIncomingText()
+        }
+    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -141,6 +183,35 @@ fun BankSyncScreen(
                 },
                 onFailure = {
                     statementReadError = it.localizedMessage ?: "Unable to read statement file"
+                }
+            )
+        }
+    }
+
+    val openNotificationSettings: () -> Unit = {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (_: Exception) {
+            onShowStatusMessage("Open Android Settings → Notifications → Notification access → ClearLedger")
+        }
+    }
+
+    val scanActiveAlerts = {
+        scope.launch {
+            val res = BankPaymentNotificationListener.scanActiveNotificationsNow(context)
+            res.fold(
+                onSuccess = { count ->
+                    onShowStatusMessage(
+                        if (count > 0) "Read $count new payment alert(s) into review queue"
+                        else "No unread bank payment alerts found in notification shade"
+                    )
+                },
+                onFailure = { err ->
+                    onShowStatusMessage(err.localizedMessage ?: "Enable Notification Access first")
                 }
             )
         }
@@ -185,22 +256,30 @@ fun BankSyncScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(16.dp))
+
+                    Button(
+                        onClick = { showLinkBankAlertsSheet = true },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("link_bank_alerts_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.bank_link_alerts))
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Button(
-                            onClick = { showPlaidSheet = true },
-                            enabled = !isBusy,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("link_plaid_button")
-                        ) {
-                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.bank_connect_plaid))
-                        }
                         FilledTonalButton(
                             onClick = {
                                 openDocumentLauncher.launch(
@@ -215,7 +294,27 @@ fun BankSyncScreen(
                         ) {
                             Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.bank_import_statement))
+                            Text(
+                                text = stringResource(R.string.bank_import_statement),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { pasteSheetInitialText = "" },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("paste_bank_text_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.bank_paste_text),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -233,6 +332,88 @@ fun BankSyncScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(12.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // On-Device Live Notification Reader Status Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(
+                    containerColor = if (notificationAccessGranted) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (notificationAccessGranted) {
+                            Icons.Rounded.CheckCircle
+                        } else {
+                            Icons.Rounded.NotificationsOff
+                        },
+                        contentDescription = null,
+                        tint = if (notificationAccessGranted) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (notificationAccessGranted) {
+                                if (listenerConnected) "Live Alert Reader Active" else "Notification Access Enabled"
+                            } else {
+                                "Turn On Live Bank Alert Reading"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (notificationAccessGranted) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        Text(
+                            text = if (notificationAccessGranted) {
+                                "Incoming notifications from linked bank apps are parsed on-device."
+                            } else {
+                                "Grant Notification Access so linked bank app purchase alerts queue automatically."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (notificationAccessGranted) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if (notificationAccessGranted) {
+                        FilledTonalButton(
+                            onClick = { scanActiveAlerts() },
+                            modifier = Modifier.testTag("scan_active_alerts_button")
+                        ) {
+                            Text("Scan")
+                        }
+                    } else {
+                        Button(
+                            onClick = openNotificationSettings,
+                            modifier = Modifier.testTag("enable_notification_access_button")
+                        ) {
+                            Text("Enable")
                         }
                     }
                 }
@@ -285,7 +466,7 @@ fun BankSyncScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Payments fetched from Plaid or imported from a bank CSV/OFX file appear here so you can confirm their category and add them to your budget.",
+                            text = "Payments read from bank app notifications, pasted SMS alerts, or CSV/OFX statements appear here so you can confirm their category and add them to your budget.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -324,7 +505,7 @@ fun BankSyncScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No bank accounts linked yet. Connect an institution via Plaid or import a bank statement to link an account.",
+                        text = "No bank accounts linked yet. Tap Link Bank Alerts above or import a CSV/OFX statement to start reading payments for free.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(18.dp)
@@ -337,8 +518,12 @@ fun BankSyncScreen(
                     account = account,
                     isBusy = isBusy,
                     onSync = {
-                        if (account.resolvedSourceType == BankSourceType.PLAID) {
-                            onSyncPlaidAccount(account)
+                        if (account.resolvedSourceType == BankSourceType.NOTIFICATION) {
+                            if (notificationAccessGranted) {
+                                scanActiveAlerts()
+                            } else {
+                                openNotificationSettings()
+                            }
                         } else {
                             openDocumentLauncher.launch(
                                 arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")
@@ -351,16 +536,27 @@ fun BankSyncScreen(
         }
     }
 
-    if (showPlaidSheet) {
-        PlaidLinkSheet(
-            institutionsState = plaidInstitutionsState,
+    if (showLinkBankAlertsSheet) {
+        LinkBankAlertsSheet(
             isBusy = isBusy,
-            onSearch = onSearchPlaidInstitutions,
-            onSelectInstitution = { inst, env ->
-                showPlaidSheet = false
-                onLinkPlaidInstitution(inst, env)
+            onConfirmLink = { instName, accName, accMask, accType, pkgFilter ->
+                showLinkBankAlertsSheet = false
+                onLinkNotificationBank(instName, accName, accMask, accType, pkgFilter)
             },
-            onDismiss = { showPlaidSheet = false }
+            onDismiss = { showLinkBankAlertsSheet = false }
+        )
+    }
+
+    pasteSheetInitialText?.let { initialText ->
+        PasteOrShareAlertSheet(
+            initialText = initialText,
+            existingAccounts = accounts,
+            onParseAlertText = onParseAlertText,
+            onDismiss = { pasteSheetInitialText = null },
+            onConfirmQueue = { parsed, existingAcc, instName, accName, accMask, accType ->
+                pasteSheetInitialText = null
+                onConfirmAlertTextQueue(parsed, existingAcc, instName, accName, accMask, accType)
+            }
         )
     }
 
@@ -567,7 +763,11 @@ private fun LinkedBankAccountCard(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.AccountBalance,
+                        imageVector = if (account.resolvedSourceType == BankSourceType.NOTIFICATION) {
+                            Icons.Rounded.NotificationsActive
+                        } else {
+                            Icons.Rounded.AccountBalance
+                        },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -597,7 +797,7 @@ private fun LinkedBankAccountCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Sync,
-                    contentDescription = "Sync payments from ${account.institutionName}",
+                    contentDescription = "Read payments from ${account.institutionName}",
                     tint = MaterialTheme.colorScheme.primary
                 )
             }

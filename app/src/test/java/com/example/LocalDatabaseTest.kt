@@ -6,16 +6,16 @@ import com.example.data.local.ClearLedgerDao
 import com.example.data.local.PendingPaymentEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.model.AccountType
+import com.example.data.model.BankSourceType
+import com.example.data.model.TransactionSourceType
 import com.example.data.parser.BankStatementParser
 import com.example.data.repository.BudgetRepository
-import com.example.data.security.SecureBankTokenStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import sun.misc.Unsafe
 
 class LocalDatabaseTest {
 
@@ -96,33 +96,23 @@ class LocalDatabaseTest {
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun dummyTokenStore(): SecureBankTokenStore {
-        val unsafeField = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
-        val unsafe = unsafeField.get(null) as Unsafe
-        return unsafe.allocateInstance(SecureBankTokenStore::class.java) as SecureBankTokenStore
-    }
-
     @Test
-    fun `statement import queues pending payments locally and promotes them into tracked budget transactions`() = runTest {
-        val repository = BudgetRepository(
-            dao = FakeClearLedgerDao(),
-            tokenStore = dummyTokenStore()
-        )
+    fun `UK statement import queues pending payments locally and promotes them into tracked budget transactions`() = runTest {
+        val repository = BudgetRepository(dao = FakeClearLedgerDao())
         repository.addStarterCategories(emptySet())
         val categories = repository.observeCategories().first()
         val groceriesCat = categories.first { it.name == "Groceries" }
 
         val csv = """
-            Date,Description,Amount
-            2026-11-28,TRADER JOE'S,-54.20
-            2026-11-27,PAYROLL,1500.00
+            Date,Description,Money Out,Money In
+            28/11/2026,TESCO STORES 2314,£54.20,
+            27/11/2026,SALARY BACS,,£2500.00
         """.trimIndent()
-        val parsed = BankStatementParser.parse("nov.csv", csv)
+        val parsed = BankStatementParser.parse("monzo_nov.csv", csv)
 
         val importResult = repository.saveStatementBankAndQueuePayments(
-            institutionName = "Chase",
-            accountName = "Total Checking",
+            institutionName = "Monzo",
+            accountName = "Current Account",
             accountMask = "4821",
             accountType = AccountType.CHECKING,
             parsedPayments = parsed,
@@ -143,5 +133,53 @@ class LocalDatabaseTest {
         assertEquals(1, transactions.size)
         assertEquals(5420L, transactions.first().amountCents)
         assertEquals(groceriesCat.id, transactions.first().categoryId)
+    }
+
+    @Test
+    fun `UK notification bank linking and pasted alert queueing work locally with zero external cost`() = runTest {
+        val repository = BudgetRepository(dao = FakeClearLedgerDao())
+        repository.addStarterCategories(emptySet())
+        val categories = repository.observeCategories().first()
+        val diningCat = categories.first { it.name == "Dining" }
+
+        repository.linkNotificationBankAccount(
+            institutionName = "Monzo",
+            accountName = "Personal Current Account",
+            accountMask = "4821",
+            accountType = AccountType.CHECKING,
+            packageFilter = "co.uk.getmondo"
+        ).getOrThrow()
+
+        val accounts = repository.observeBankAccounts().first()
+        assertEquals(1, accounts.size)
+        assertEquals(BankSourceType.NOTIFICATION, accounts.first().resolvedSourceType)
+
+        val alerts = BankStatementParser.parseAlertOrStatementText(
+            "Monzo: You spent £18.45 at PRET A MANGER on card ending in 4821"
+        )
+        val queueResult = repository.queueAlertTextPayments(
+            parsedPayments = alerts,
+            existingAccount = accounts.first(),
+            institutionName = accounts.first().institutionName,
+            accountName = accounts.first().accountName,
+            accountMask = accounts.first().accountMask,
+            accountType = accounts.first().resolvedAccountType,
+            sourceType = BankSourceType.NOTIFICATION,
+            categories = categories,
+            existingPendingExternalIds = emptySet(),
+            existingTxnExternalIds = emptySet()
+        )
+        assertEquals(1, queueResult.getOrThrow().addedToPendingCount)
+
+        val pending = repository.observePendingPayments().first()
+        assertEquals(1, pending.size)
+        assertEquals("PRET A MANGER", pending.first().merchant)
+        assertEquals(diningCat.id, pending.first().suggestedCategoryId)
+
+        repository.approvePendingPaymentToBudget(pending.first(), diningCat.id).getOrThrow()
+        val txns = repository.observeTransactions().first()
+        assertEquals(1, txns.size)
+        assertEquals(TransactionSourceType.NOTIFICATION, txns.first().resolvedSourceType)
+        assertEquals(1845L, txns.first().amountCents)
     }
 }

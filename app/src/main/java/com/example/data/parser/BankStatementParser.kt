@@ -15,22 +15,23 @@ data class ParsedBankPayment(
     val amountCents: Long,
     val paymentDateMillis: Long,
     val externalPaymentId: String,
-    val note: String? = null
+    val note: String? = null,
+    val cardMask: String? = null
 )
 
 object FormatUtils {
     private val currencyFormat: NumberFormat
-        get() = NumberFormat.getCurrencyInstance(Locale.US)
+        get() = NumberFormat.getCurrencyInstance(Locale.UK)
 
     fun formatCents(cents: Long): String = currencyFormat.format(cents / 100.0)
 
     fun formatDate(millis: Long): String {
-        val formatter = SimpleDateFormat("MMM d, yyyy", Locale.US)
+        val formatter = SimpleDateFormat("d MMM yyyy", Locale.UK)
         return formatter.format(Date(millis))
     }
 
     fun formatShortDate(millis: Long): String {
-        val formatter = SimpleDateFormat("MMM d", Locale.US)
+        val formatter = SimpleDateFormat("d MMM", Locale.UK)
         return formatter.format(Date(millis))
     }
 
@@ -38,7 +39,7 @@ object FormatUtils {
         val cal = Calendar.getInstance().apply { timeInMillis = millis }
         val year = cal.get(Calendar.YEAR)
         val month = cal.get(Calendar.MONTH) + 1
-        return String.format(Locale.US, "%04d-%02d", year, month)
+        return String.format(Locale.UK, "%04d-%02d", year, month)
     }
 
     fun currentMonthKey(): String = monthKeyFromMillis(System.currentTimeMillis())
@@ -55,7 +56,7 @@ object FormatUtils {
         }
         cal.add(Calendar.MONTH, deltaMonths)
         return String.format(
-            Locale.US,
+            Locale.UK,
             "%04d-%02d",
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH) + 1
@@ -72,11 +73,16 @@ object FormatUtils {
             set(Calendar.MONTH, month)
             set(Calendar.DAY_OF_MONTH, 1)
         }
-        return SimpleDateFormat("MMMM yyyy", Locale.US).format(cal.time)
+        return SimpleDateFormat("MMMM yyyy", Locale.UK).format(cal.time)
     }
 
-    fun parseDollarsToCents(input: String): Long? {
-        val cleaned = input.replace("$", "").replace(",", "").trim()
+    fun parseCurrencyToCents(input: String): Long? {
+        val cleaned = input
+            .replace("£", "")
+            .replace("$", "")
+            .replace("€", "")
+            .replace(",", "")
+            .trim()
         val value = cleaned.toDoubleOrNull() ?: return null
         val cents = (value * 100.0).roundToLong()
         return if (cents in 1L..1_000_000_000L) cents else null
@@ -86,28 +92,40 @@ object FormatUtils {
 object CategoryAutoMatcher {
     private val rules: List<Pair<List<String>, List<String>>> = listOf(
         listOf("grocery", "groceries", "food", "market", "supermarket") to listOf(
-            "trader joe", "whole foods", "kroger", "aldi", "safeway", "publix", "wegmans", "sprouts", "costco", "walmart"
+            "tesco", "sainsbury", "asda", "morrisons", "aldi", "lidl", "waitrose",
+            "co-op", "coop", "marks & spencer", "m&s", "ocado", "iceland",
+            "whole foods", "costco"
         ),
         listOf("dining", "restaurant", "coffee", "eat") to listOf(
-            "starbucks", "chipotle", "mcdonald", "doordash", "ubereats", "grubhub", "cafe", "coffee", "pizza", "bistro", "grill", "panera"
+            "pret", "costa", "greggs", "nero", "caffe nero", "nando", "wagamama",
+            "deliveroo", "just eat", "uber eats", "starbucks", "mcdonald",
+            "leon", "gail", "cafe", "coffee", "pizza", "bistro", "pub"
         ),
-        listOf("transport", "transit", "auto", "car", "gas") to listOf(
-            "uber", "lyft", "shell", "chevron", "exxon", "bp", "metro", "transit", "parking", "toll", "airline"
+        listOf("transport", "transit", "travel", "auto", "car", "petrol", "fuel") to listOf(
+            "tfl", "oyster", "national rail", "trainline", "uber", "bolt",
+            "shell", "bp", "esso", "texaco", "ringgo", "dart charge",
+            "ulez", "congestion", "parking", "toll", "british airways", "easyjet", "ryanair"
         ),
-        listOf("utilities", "bills", "internet", "electric") to listOf(
-            "electric", "water", "gas co", "internet", "comcast", "xfinity", "verizon", "at&t", "t-mobile", "pg&e", "coned"
+        listOf("utilities", "bills", "internet", "electric", "energy", "water") to listOf(
+            "octopus energy", "british gas", "edf", "e.on", "ovo", "thames water",
+            "severn trent", "united utilities", "bt", "sky", "virgin media",
+            "ee", "vodafone", "three", "o2", "giffgaff", "tv licence", "electric", "water"
         ),
-        listOf("housing", "rent", "home", "mortgage") to listOf(
-            "rent", "mortgage", "apartments", "property", "hoa", "home depot", "lowe's"
+        listOf("housing", "rent", "home", "mortgage", "council") to listOf(
+            "rent", "mortgage", "council tax", "letting", "property", "b&q",
+            "wickes", "screwfix", "homebase"
         ),
         listOf("entertainment", "stream", "media", "fun") to listOf(
-            "netflix", "spotify", "hulu", "disney", "amc", "cinema", "steam", "playstation", "nintendo"
+            "netflix", "spotify", "disney", "odeon", "vue", "cineworld",
+            "cinema", "steam", "playstation", "nintendo", "apple music"
         ),
         listOf("health", "medical", "pharmacy", "fitness") to listOf(
-            "cvs", "walgreens", "pharmacy", "dental", "clinic", "hospital", "gym", "equinox", "planet fitness"
+            "boots", "superdrug", "nhs", "pharmacy", "specsavers", "dental",
+            "puregym", "the gym", "david lloyd", "nuffield", "clinic"
         ),
         listOf("shopping", "retail", "clothes") to listOf(
-            "amazon", "target", "best buy", "apple", "uniqlo", "nike", "ikea", "nordstrom"
+            "amazon", "argos", "john lewis", "currys", "next", "primark",
+            "tk maxx", "dunelm", "apple", "uniqlo", "ikea", "nike", "asos"
         )
     )
 
@@ -117,12 +135,12 @@ object CategoryAutoMatcher {
         categories: List<BudgetCategory>
     ): String {
         if (categories.isEmpty()) return ""
-        val hay = "${merchant.lowercase(Locale.US)} ${hintCategory.orEmpty().lowercase(Locale.US)}"
+        val hay = "${merchant.lowercase(Locale.UK)} ${hintCategory.orEmpty().lowercase(Locale.UK)}"
 
         for ((categoryKeywords, merchantKeywords) in rules) {
             if (merchantKeywords.any { hay.contains(it) } || categoryKeywords.any { hay.contains(it) }) {
                 val match = categories.firstOrNull { cat ->
-                    val catLower = cat.name.lowercase(Locale.US)
+                    val catLower = cat.name.lowercase(Locale.UK)
                     categoryKeywords.any { catLower.contains(it) }
                 }
                 if (match != null) return match.id
@@ -130,7 +148,7 @@ object CategoryAutoMatcher {
         }
 
         val directMatch = categories.firstOrNull { cat ->
-            hay.contains(cat.name.lowercase(Locale.US))
+            hay.contains(cat.name.lowercase(Locale.UK))
         }
         return directMatch?.id ?: categories.first().id
     }
@@ -142,7 +160,7 @@ object BankStatementParser {
         val trimmed = content.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        val lowerName = fileName.lowercase(Locale.US)
+        val lowerName = fileName.lowercase(Locale.UK)
         return if (lowerName.endsWith(".ofx") || lowerName.endsWith(".qfx") || trimmed.contains("<OFX>", ignoreCase = true) || trimmed.contains("<STMTTRN>", ignoreCase = true)) {
             parseOfx(trimmed)
         } else {
@@ -158,9 +176,8 @@ object BankStatementParser {
 
         rawEntries.forEachIndexed { index, block ->
             val rawAmt = extractOfxTag(block, "TRNAMT")?.toDoubleOrNull() ?: return@forEachIndexed
-            // Bank payments are typically negative in OFX; skip positive deposits/credits unless TRNTYPE=DEBIT
-            val trnType = extractOfxTag(block, "TRNTYPE")?.uppercase(Locale.US) ?: ""
-            val isPayment = rawAmt < 0.0 || trnType == "DEBIT" || trnType == "PAYMENT" || trnType == "POS"
+            val trnType = extractOfxTag(block, "TRNTYPE")?.uppercase(Locale.UK) ?: ""
+            val isPayment = rawAmt < 0.0 || trnType == "DEBIT" || trnType == "PAYMENT" || trnType == "POS" || trnType == "DIRECTDEBIT"
             if (!isPayment) return@forEachIndexed
 
             val amountCents = (abs(rawAmt) * 100.0).roundToLong()
@@ -190,14 +207,24 @@ object BankStatementParser {
         val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size < 2) return emptyList()
 
-        val header = splitCsvLine(lines.first()).map { it.lowercase(Locale.US).trim() }
-        val dateIdx = header.indexOfFirst { it.contains("date") }
+        val header = splitCsvLine(lines.first()).map { it.lowercase(Locale.UK).trim() }
+        val dateIdx = header.indexOfFirst { it.contains("date") || it == "created" }
         val descIdx = header.indexOfFirst {
-            it.contains("description") || it.contains("merchant") || it.contains("payee") || it.contains("name") || it.contains("details") || it.contains("memo")
+            it.contains("description") || it.contains("counter party") || it.contains("merchant") ||
+                it.contains("payee") || it.contains("name") || it.contains("details") ||
+                it.contains("reference") || it.contains("memo")
         }
-        val amountIdx = header.indexOfFirst { it == "amount" || it.contains("amount") }
-        val debitIdx = header.indexOfFirst { it.contains("debit") || it.contains("outflow") || it.contains("withdrawal") }
-        val creditIdx = header.indexOfFirst { it.contains("credit") || it.contains("inflow") || it.contains("deposit") }
+        val amountIdx = header.indexOfFirst {
+            it == "amount" || it == "value" || it.contains("amount (") || it.contains("amount")
+        }
+        val debitIdx = header.indexOfFirst {
+            it.contains("money out") || it.contains("paid out") || it.contains("debit") ||
+                it.contains("outflow") || it.contains("withdrawal") || it == "out"
+        }
+        val creditIdx = header.indexOfFirst {
+            it.contains("money in") || it.contains("paid in") || it.contains("credit") ||
+                it.contains("inflow") || it.contains("deposit") || it == "in"
+        }
         val typeIdx = header.indexOfFirst { it == "type" || it.contains("transaction type") }
         val noteIdx = header.indexOfFirst { it.contains("memo") || it.contains("note") || it.contains("category") }
 
@@ -226,7 +253,7 @@ object BankStatementParser {
                 }
                 amountIdx >= 0 -> {
                     val amtVal = cols.getOrNull(amountIdx)?.let { cleanAmount(it) } ?: return@forEachIndexed
-                    val rowType = cols.getOrNull(typeIdx)?.lowercase(Locale.US).orEmpty()
+                    val rowType = cols.getOrNull(typeIdx)?.lowercase(Locale.UK).orEmpty()
                     if (rowType.contains("credit") || rowType.contains("deposit") || rowType.contains("refund")) {
                         return@forEachIndexed
                     }
@@ -257,6 +284,151 @@ object BankStatementParser {
         return results
     }
 
+    fun parseAlertOrStatementText(rawText: String): List<ParsedBankPayment> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        if (trimmed.contains("<OFX>", ignoreCase = true) || trimmed.contains("<STMTTRN>", ignoreCase = true)) {
+            val ofxParsed = parseOfx(trimmed)
+            if (ofxParsed.isNotEmpty()) return ofxParsed
+        }
+
+        val nonEmptyLines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (nonEmptyLines.size >= 2 && nonEmptyLines.first().contains(",")) {
+            val csvParsed = parseCsv(trimmed)
+            if (csvParsed.isNotEmpty()) return csvParsed
+        }
+
+        val lineMatches = nonEmptyLines.mapIndexedNotNull { idx, line ->
+            parseBankAlertText(
+                title = null,
+                body = line,
+                timestampMillis = System.currentTimeMillis() - idx * 1000L
+            )
+        }
+        if (lineMatches.isNotEmpty()) return lineMatches
+
+        return listOfNotNull(parseBankAlertText(title = null, body = trimmed))
+    }
+
+    fun parseBankAlertText(
+        title: String?,
+        body: String,
+        timestampMillis: Long = System.currentTimeMillis()
+    ): ParsedBankPayment? {
+        val cleanTitle = title?.trim().orEmpty()
+        val cleanBody = body.trim()
+        if (cleanBody.isEmpty()) return null
+
+        val combined = if (cleanTitle.isNotEmpty()) "$cleanTitle: $cleanBody" else cleanBody
+        val lower = combined.lowercase(Locale.UK)
+
+        // Ignore security OTPs, balances, statements, and incoming credits/refunds
+        val ignoreMarkers = listOf(
+            "verification code", "one-time", "passcode", "security code", "otp",
+            "available balance", "current balance", "account balance", "statement is ready",
+            "statement available", "direct deposit", "deposit received", "payment received",
+            "faster payment received", "bacs credit", "salary received",
+            "refund of", "refund credited", "cashback credited", "you received"
+        )
+        if (ignoreMarkers.any { lower.contains(it) }) return null
+
+        val amountRegex = Regex("""([£$€])\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))?""")
+        val amountMatch = amountRegex.find(cleanBody) ?: amountRegex.find(combined) ?: return null
+        val wholePart = amountMatch.groupValues[2].replace(",", "")
+        val centsPart = amountMatch.groupValues[3].ifEmpty { "00" }
+        val amountDouble = "$wholePart.$centsPart".toDoubleOrNull() ?: return null
+        val amountCents = (amountDouble * 100.0).roundToLong()
+        if (amountCents !in 1L..1_000_000_000L) return null
+
+        val cardMask = extractCardMask(combined)
+        val merchant = extractMerchantFromAlert(
+            title = cleanTitle,
+            body = cleanBody,
+            amountToken = amountMatch.value
+        ).ifBlank { "Bank Payment" }.take(120)
+
+        val timeBucket = timestampMillis / 60_000L
+        val externalId = stableHash("alert_${merchant.lowercase(Locale.UK)}_${amountCents}_${cardMask.orEmpty()}_$timeBucket")
+            .take(160)
+
+        return ParsedBankPayment(
+            merchant = merchant,
+            amountCents = amountCents,
+            paymentDateMillis = timestampMillis,
+            externalPaymentId = externalId,
+            note = cleanBody.take(200),
+            cardMask = cardMask
+        )
+    }
+
+    fun extractCardMask(text: String): String? {
+        val patterns = listOf(
+            Regex("""(?i)(?:ending in|ends in|card ending|acct ending|account ending)\s*[:#*\s-]*(\d{4})\b"""),
+            Regex("""(?i)(?:card|acct|account)\s*(?:number\s*)?(?:[*xX•]{2,}|\*)\s*(\d{4})\b"""),
+            Regex("""[•*xX]{3,}\s*(\d{4})\b""")
+        )
+        for (regex in patterns) {
+            val match = regex.find(text)
+            if (match != null) return match.groupValues[1]
+        }
+        return null
+    }
+
+    private fun extractMerchantFromAlert(
+        title: String,
+        body: String,
+        amountToken: String
+    ): String {
+        val stopClause = """(?=\s+(?:on|for\s+[£$€]|using|with\s+(?:card|your)|from\s+(?:card|account|acct)|ending\s+in|on\s+\d|card\s+[*•xX]|••••|\*\*)|\.\s|$)"""
+
+        // 1. "at <Merchant>", "with <Merchant>", "to <Merchant>"
+        val prepositionRegex = Regex("""(?i)\b(?:at|with|to|from)\s+([A-Za-z0-9&'.,#*/*\-\s]{2,60}?)$stopClause""")
+        val candidates = prepositionRegex.findAll(body).map { it.groupValues[1].trim() }.toList()
+        val chosenPrep = candidates.firstOrNull { cand ->
+            val l = cand.lowercase(Locale.UK)
+            !l.startsWith("card") && !l.startsWith("your ") && !l.startsWith("account") && !l.contains("ending in")
+        }
+        if (!chosenPrep.isNullOrBlank()) {
+            return cleanMerchantCandidate(chosenPrep)
+        }
+
+        // 2. Title as merchant if title is not a generic UK bank/alert header
+        val genericTitleMarkers = listOf(
+            "alert", "notification", "transaction", "purchase", "payment", "faster payment", "direct debit",
+            "monzo", "starling", "revolut", "chase", "barclays", "hsbc", "lloyds",
+            "natwest", "halifax", "santander", "nationwide", "first direct", "tsb",
+            "american express", "amex", "google wallet", "apple pay", "paypal"
+        )
+        if (title.isNotBlank() && genericTitleMarkers.none { title.lowercase(Locale.UK).contains(it) }) {
+            return cleanMerchantCandidate(title)
+        }
+
+        // 3. Text before amount token if it looks like "Tesco Express: £24.50 charged..."
+        val amountIndex = body.indexOf(amountToken)
+        if (amountIndex > 2) {
+            val before = body.substring(0, amountIndex).trim().trimEnd(':', '-', '—', ' ')
+            val beforeLower = before.lowercase(Locale.UK)
+            val strippedPrefix = before
+                .replace(Regex("""(?i)^(you\s+(?:spent|paid|sent|made\s+a\s+purchase\s+of|were\s+charged)|a\s+charge\s+of|purchase\s+of|payment\s+of|debit\s+of|card\s+purchase\s+of)\s*"""), "")
+                .trim()
+            if (strippedPrefix.isNotBlank() &&
+                !beforeLower.endsWith("of") &&
+                genericTitleMarkers.none { strippedPrefix.lowercase(Locale.UK).contains(it) }
+            ) {
+                return cleanMerchantCandidate(strippedPrefix)
+            }
+        }
+
+        return ""
+    }
+
+    private fun cleanMerchantCandidate(raw: String): String {
+        return raw.trim()
+            .trimEnd('.', ',', ';', ':', '-')
+            .replace(Regex("""\s+"""), " ")
+    }
+
     private fun extractOfxTag(block: String, tag: String): String? {
         val regex = Regex("(?i)<$tag>([^<\\r\\n]+)")
         return regex.find(block)?.groupValues?.getOrNull(1)
@@ -264,10 +436,12 @@ object BankStatementParser {
 
     private fun cleanAmount(raw: String): Double? {
         val normalized = raw.trim()
-            .replace("$", "")
             .replace("£", "")
+            .replace("$", "")
             .replace("€", "")
+            .replace("GBP", "", ignoreCase = true)
             .replace(",", "")
+            .trim()
             .let {
                 if (it.startsWith("(") && it.endsWith(")")) {
                     "-" + it.substring(1, it.length - 1)
@@ -315,16 +489,26 @@ object BankStatementParser {
         if (ofxDigits.length >= 8 && cleaned.all { it.isDigit() || it == '.' || it == '[' || it == ']' || it == ':' || it == '-' || it == 'G' || it == 'M' || it == 'T' }) {
             val ymd = ofxDigits.substring(0, 8)
             try {
-                val fmt = SimpleDateFormat("yyyyMMdd", Locale.US).apply { isLenient = false }
+                val fmt = SimpleDateFormat("yyyyMMdd", Locale.UK).apply { isLenient = false }
                 return fmt.parse(ymd)?.time
             } catch (_: Exception) {
             }
         }
 
-        val patterns = listOf("yyyy-MM-dd", "MM/dd/yyyy", "M/d/yyyy", "dd/MM/yyyy", "yyyy/MM/dd", "MMM d, yyyy")
+        val patterns = listOf(
+            "dd/MM/yyyy",
+            "d/M/yyyy",
+            "dd-MM-yyyy",
+            "dd MMM yyyy",
+            "d MMM yyyy",
+            "yyyy-MM-dd",
+            "yyyy/MM/dd",
+            "MM/dd/yyyy",
+            "MMM d, yyyy"
+        )
         for (pattern in patterns) {
             try {
-                val fmt = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val fmt = SimpleDateFormat(pattern, Locale.UK).apply { isLenient = false }
                 val parsed = fmt.parse(cleaned)
                 if (parsed != null) return parsed.time
             } catch (_: Exception) {

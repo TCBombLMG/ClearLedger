@@ -24,7 +24,7 @@ sealed interface UiState<out T> {
 }
 
 enum class AccountType(val label: String) {
-    CHECKING("Checking"),
+    CHECKING("Current Account"),
     SAVINGS("Savings"),
     CREDIT("Credit Card"),
     OTHER("Other");
@@ -36,7 +36,7 @@ enum class AccountType(val label: String) {
 }
 
 enum class BankSourceType(val label: String) {
-    PLAID("Plaid Open Banking"),
+    NOTIFICATION("Live Bank Alerts"),
     STATEMENT("Bank Statement");
 
     companion object {
@@ -46,7 +46,7 @@ enum class BankSourceType(val label: String) {
 }
 
 enum class TransactionSourceType(val label: String) {
-    PLAID("Plaid Sync"),
+    NOTIFICATION("Bank Alert"),
     STATEMENT("Bank Statement"),
     MANUAL("Manual Entry");
 
@@ -91,6 +91,34 @@ enum class CategoryColor(val label: String, val accent: Color, val container: Co
         fun fromRaw(raw: String): CategoryColor =
             entries.firstOrNull { it.name == raw } ?: EMERALD
     }
+}
+
+data class BankPreset(
+    val institutionName: String,
+    val packageIds: List<String>,
+    val keywords: List<String>,
+    val defaultAccountType: AccountType = AccountType.CHECKING
+)
+
+object KnownBankPresets {
+    val presets: List<BankPreset> = listOf(
+        BankPreset("Monzo", listOf("co.uk.getmondo"), listOf("monzo"), AccountType.CHECKING),
+        BankPreset("Starling Bank", listOf("com.starlingbank.android"), listOf("starling", "starling bank"), AccountType.CHECKING),
+        BankPreset("Chase UK", listOf("com.chase.uk"), listOf("chase", "chase uk"), AccountType.CHECKING),
+        BankPreset("Revolut", listOf("com.revolut.revolut"), listOf("revolut"), AccountType.CHECKING),
+        BankPreset("Barclays", listOf("com.barclays.android.barclaysmobilebanking"), listOf("barclays"), AccountType.CHECKING),
+        BankPreset("HSBC UK", listOf("uk.co.hsbc.hsbcukmobilebanking"), listOf("hsbc", "hsbc uk"), AccountType.CHECKING),
+        BankPreset("Lloyds Bank", listOf("com.grppl.android.shell.CMBlloydsTSB73"), listOf("lloyds", "lloyds bank"), AccountType.CHECKING),
+        BankPreset("NatWest", listOf("com.rbs.mobile.android.natwest"), listOf("natwest"), AccountType.CHECKING),
+        BankPreset("Halifax", listOf("com.grppl.android.shell.halifax"), listOf("halifax"), AccountType.CHECKING),
+        BankPreset("Santander UK", listOf("uk.co.santander.santanderUK"), listOf("santander"), AccountType.CHECKING),
+        BankPreset("Nationwide", listOf("co.uk.Nationwide.Mobile"), listOf("nationwide"), AccountType.CHECKING),
+        BankPreset("First Direct", listOf("com.firstdirect.bankingonthego"), listOf("first direct"), AccountType.CHECKING),
+        BankPreset("TSB", listOf("uk.co.tsb.mobilebank"), listOf("tsb"), AccountType.CHECKING),
+        BankPreset("American Express", listOf("com.americanexpress.android.acctsvcs.uk"), listOf("amex", "american express"), AccountType.CREDIT),
+        BankPreset("Google Wallet", listOf("com.google.android.apps.walletnfcrel"), listOf("google wallet", "google pay"), AccountType.OTHER),
+        BankPreset("PayPal", listOf("com.paypal.android.p2pmobile"), listOf("paypal"), AccountType.OTHER)
+    )
 }
 
 data class BudgetCategory(

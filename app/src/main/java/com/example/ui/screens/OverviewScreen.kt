@@ -63,6 +63,7 @@ import com.example.data.model.UiState
 import com.example.data.parser.FormatUtils
 import com.example.ui.components.CategoryBudgetProgressCard
 import com.example.ui.components.CategoryIconBadge
+import com.example.ui.components.MonthlySpendingSummaryChartCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.BudgetOverview
@@ -75,6 +76,7 @@ fun OverviewScreen(
     onNavigateToBankSync: () -> Unit,
     onNavigateToCategories: () -> Unit,
     onNavigateToActivity: (String?) -> Unit,
+    onNavigateToCoach: () -> Unit,
     onAddStarterCategories: () -> Unit,
     onAddManualPayment: () -> Unit,
     onEditTransaction: (BudgetTransaction) -> Unit,
@@ -119,6 +121,13 @@ fun OverviewScreen(
                     MonthlyHeroCard(overview = overview)
                 }
 
+                item {
+                    MonthlySpendingSummaryChartCard(
+                        overview = overview,
+                        onSelectCategoryForActivity = onNavigateToActivity
+                    )
+                }
+
                 if (overview.pendingPaymentsCount > 0) {
                     item {
                         AnimatedVisibility(visible = true) {
@@ -126,6 +135,51 @@ fun OverviewScreen(
                                 count = overview.pendingPaymentsCount,
                                 totalCents = overview.pendingPaymentsTotalCents,
                                 onReviewClick = onNavigateToBankSync
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        onClick = onNavigateToCoach,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("overview_ask_coach_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Private AI Saving Coach",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Ask how to save or reduce spending with zero personal data shared",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Ask",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }

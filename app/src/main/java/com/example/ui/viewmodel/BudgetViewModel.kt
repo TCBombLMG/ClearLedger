@@ -1,9 +1,12 @@
 package com.example.ui.viewmodel
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.BudgetCoachSanitizer
 import com.example.data.model.AccountType
 import com.example.data.model.BankAccount
+import com.example.data.model.BankSourceType
 import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
@@ -13,11 +16,12 @@ import com.example.data.model.UiState
 import com.example.data.parser.BankStatementParser
 import com.example.data.parser.FormatUtils
 import com.example.data.parser.ParsedBankPayment
-import com.example.data.remote.PlaidCredentials
-import com.example.data.remote.PlaidEnvironment
-import com.example.data.remote.PlaidInstitution
 import com.example.data.repository.BudgetRepository
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,6 +32,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import java.util.UUID
 
 data class CategoryBudgetProgress(
     val category: BudgetCategory,
@@ -54,9 +60,38 @@ data class BudgetOverview(
         get() = if (totalBudgetCents > 0L) (totalSpentCents.toFloat() / totalBudgetCents.toFloat()) else 0f
 }
 
+data class CoachMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val isStreaming: Boolean = false
+)
+
+sealed interface CoachUiState {
+    data object Idle : CoachUiState
+    data object Loading : CoachUiState
+    data class Streaming(val text: String) : CoachUiState
+    data class Success(val text: String) : CoachUiState
+    data class Error(val message: String) : CoachUiState
+}
+
 class BudgetViewModel(
     private val repository: BudgetRepository
 ) : ViewModel() {
+
+    private val coachModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            systemInstruction = content {
+                text(
+                    "You are ClearLedger's privacy-first UK personal budgeting coach. " +
+                        "Respond concisely in UK English using GBP (£). " +
+                        "Never ask the user for personal details, bank account numbers, sort codes, card digits, or merchant statements. " +
+                        "Give practical, actionable tips to save money and reduce spending based only on the anonymized category totals provided (or general UK money-saving strategies if no totals are shared)."
+                )
+            }
+        )
+    }
 
     private val _selectedMonthKey = MutableStateFlow(FormatUtils.currentMonthKey())
     val selectedMonthKey: StateFlow<String> = _selectedMonthKey.asStateFlow()
@@ -67,8 +102,17 @@ class BudgetViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    private val _plaidInstitutions = MutableStateFlow<UiState<List<PlaidInstitution>>?>(null)
-    val plaidInstitutions: StateFlow<UiState<List<PlaidInstitution>>?> = _plaidInstitutions.asStateFlow()
+    private val _sharedIncomingText = MutableStateFlow<String?>(null)
+    val sharedIncomingText: StateFlow<String?> = _sharedIncomingText.asStateFlow()
+
+    private val _coachMessages = MutableStateFlow<List<CoachMessage>>(emptyList())
+    val coachMessages: StateFlow<List<CoachMessage>> = _coachMessages.asStateFlow()
+
+    private val _coachUiState = MutableStateFlow<CoachUiState>(CoachUiState.Idle)
+    val coachUiState: StateFlow<CoachUiState> = _coachUiState.asStateFlow()
+
+    private val _shareAnonymizedTotals = MutableStateFlow(true)
+    val shareAnonymizedTotals: StateFlow<Boolean> = _shareAnonymizedTotals.asStateFlow()
 
     val categoriesState: StateFlow<UiState<List<BudgetCategory>>> =
         repository.observeCategories().asUiState("Failed to load budget categories")
@@ -142,6 +186,19 @@ class BudgetViewModel(
 
     fun clearStatusBanner() {
         _statusBanner.value = null
+    }
+
+    fun showStatusMessage(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun consumeSharedIncomingText(text: String?) {
+        val cleaned = text?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        _sharedIncomingText.value = cleaned
+    }
+
+    fun clearSharedIncomingText() {
+        _sharedIncomingText.value = null
     }
 
     fun shiftMonth(deltaMonths: Int) {
@@ -307,8 +364,35 @@ class BudgetViewModel(
         }
     }
 
+    fun linkNotificationBank(
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType,
+        packageFilter: String?
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.linkNotificationBankAccount(
+                institutionName = institutionName,
+                accountName = accountName,
+                accountMask = accountMask,
+                accountType = accountType,
+                packageFilter = packageFilter
+            )
+            _isBusy.value = false
+            _statusBanner.value = result.fold(
+                onSuccess = { "Linked $institutionName for live payment alerts" },
+                onFailure = { it.localizedMessage ?: "Could not link $institutionName" }
+            )
+        }
+    }
+
     fun parseStatementContent(fileName: String, content: String): List<ParsedBankPayment> =
         BankStatementParser.parse(fileName, content)
+
+    fun parseAlertOrStatementText(rawText: String): List<ParsedBankPayment> =
+        BankStatementParser.parseAlertOrStatementText(rawText)
 
     fun importParsedPayments(
         parsedPayments: List<ParsedBankPayment>,
@@ -364,30 +448,18 @@ class BudgetViewModel(
         }
     }
 
-    fun searchPlaidInstitutions(
-        query: String,
-        environment: PlaidEnvironment = PlaidEnvironment.SANDBOX
+    fun importAlertTextPayments(
+        parsedPayments: List<ParsedBankPayment>,
+        existingAccount: BankAccount?,
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType
     ) {
-        if (!PlaidCredentials.isConfigured()) {
-            _plaidInstitutions.value = UiState.Error(
-                "Plaid API credentials are not configured. Set PLAID_CLIENT_ID and PLAID_SECRET in the Secrets panel, or use Import CSV / OFX."
-            )
+        if (parsedPayments.isEmpty()) {
+            _statusBanner.value = "No outgoing payment details detected in that text"
             return
         }
-        viewModelScope.launch {
-            _plaidInstitutions.value = UiState.Loading
-            val result = repository.fetchPlaidInstitutions(query, environment)
-            _plaidInstitutions.value = result.fold(
-                onSuccess = { UiState.Success(it) },
-                onFailure = { UiState.Error(it.localizedMessage ?: "Failed to load institutions") }
-            )
-        }
-    }
-
-    fun linkPlaidInstitution(
-        institution: PlaidInstitution,
-        environment: PlaidEnvironment = PlaidEnvironment.SANDBOX
-    ) {
         val categories = (categoriesState.value as? UiState.Success)?.data.orEmpty()
         val existingPendingIds = (pendingPaymentsState.value as? UiState.Success)?.data
             ?.map { it.externalPaymentId }?.filter { it.isNotBlank() }?.toSet().orEmpty()
@@ -396,48 +468,28 @@ class BudgetViewModel(
 
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.linkPlaidInstitutionAndSync(
-                institution = institution,
+            val result = repository.queueAlertTextPayments(
+                parsedPayments = parsedPayments,
+                existingAccount = existingAccount,
+                institutionName = institutionName,
+                accountName = accountName,
+                accountMask = accountMask,
+                accountType = accountType,
+                sourceType = BankSourceType.NOTIFICATION,
                 categories = categories,
                 existingPendingExternalIds = existingPendingIds,
-                existingTxnExternalIds = existingTxnIds,
-                environment = environment
+                existingTxnExternalIds = existingTxnIds
             )
             _isBusy.value = false
             _statusBanner.value = result.fold(
                 onSuccess = { summary ->
-                    "Linked ${institution.name} and read ${summary.addedToPendingCount} payments"
+                    if (summary.skippedDuplicatesCount > 0) {
+                        "Queued ${summary.addedToPendingCount} payments (${summary.skippedDuplicatesCount} duplicates skipped)"
+                    } else {
+                        "Queued ${summary.addedToPendingCount} bank alert payments for review"
+                    }
                 },
-                onFailure = { it.localizedMessage ?: "Could not link ${institution.name}" }
-            )
-        }
-    }
-
-    fun syncPlaidAccount(
-        account: BankAccount,
-        environment: PlaidEnvironment = PlaidEnvironment.SANDBOX
-    ) {
-        val categories = (categoriesState.value as? UiState.Success)?.data.orEmpty()
-        val existingPendingIds = (pendingPaymentsState.value as? UiState.Success)?.data
-            ?.map { it.externalPaymentId }?.filter { it.isNotBlank() }?.toSet().orEmpty()
-        val existingTxnIds = (transactionsState.value as? UiState.Success)?.data
-            ?.map { it.externalPaymentId }?.filter { it.isNotBlank() }?.toSet().orEmpty()
-
-        viewModelScope.launch {
-            _isBusy.value = true
-            val result = repository.syncPlaidBankAccount(
-                account = account,
-                categories = categories,
-                existingPendingExternalIds = existingPendingIds,
-                existingTxnExternalIds = existingTxnIds,
-                environment = environment
-            )
-            _isBusy.value = false
-            _statusBanner.value = result.fold(
-                onSuccess = { summary ->
-                    "Synced ${account.institutionName}: ${summary.addedToPendingCount} new payments"
-                },
-                onFailure = { it.localizedMessage ?: "Failed to sync ${account.institutionName}" }
+                onFailure = { it.localizedMessage ?: "Could not queue pasted payments" }
             )
         }
     }
@@ -454,7 +506,106 @@ class BudgetViewModel(
         }
     }
 
+    fun setShareAnonymizedTotals(enabled: Boolean) {
+        _shareAnonymizedTotals.value = enabled
+    }
+
+    fun clearCoachConversation() {
+        _coachMessages.value = emptyList()
+        _coachUiState.value = CoachUiState.Idle
+    }
+
+    fun askBudgetCoach(rawQuestion: String) {
+        val sanitizedQuestion = BudgetCoachSanitizer.redactSensitiveDetails(rawQuestion)
+        if (sanitizedQuestion.isBlank()) return
+        if (_coachUiState.value is CoachUiState.Loading || _coachUiState.value is CoachUiState.Streaming) {
+            return
+        }
+
+        val currentOverview = (overviewState.value as? UiState.Success)?.data
+        val contextSummary = if (_shareAnonymizedTotals.value) {
+            BudgetCoachSanitizer.buildAnonymizedBudgetSummary(currentOverview)
+        } else {
+            "User chose Strict Question-Only Mode: no spending or budget figures shared."
+        }
+
+        val userMessage = CoachMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = sanitizedQuestion
+        )
+        val assistantMsgId = UUID.randomUUID().toString()
+        _coachMessages.value = _coachMessages.value + userMessage
+        _coachUiState.value = CoachUiState.Loading
+
+        val prompt = """
+            Anonymized Local Budget Context:
+            $contextSummary
+
+            User Question:
+            $sanitizedQuestion
+        """.trimIndent()
+
+        viewModelScope.launch {
+            val accumulated = StringBuilder()
+            try {
+                withTimeout(AI_TIMEOUT_MILLIS) {
+                    coachModel.generateContentStream(prompt).collect { chunk ->
+                        val chunkText = chunk.text.orEmpty()
+                        if (chunkText.isNotEmpty()) {
+                            accumulated.append(chunkText)
+                            val partial = accumulated.toString()
+                            _coachUiState.value = CoachUiState.Streaming(partial)
+                            upsertAssistantMessage(assistantMsgId, partial, isStreaming = true)
+                        }
+                    }
+                }
+                val finalResponse = accumulated.toString().trim()
+                if (finalResponse.isNotEmpty()) {
+                    upsertAssistantMessage(assistantMsgId, finalResponse, isStreaming = false)
+                    _coachUiState.value = CoachUiState.Success(finalResponse)
+                } else {
+                    removeAssistantMessage(assistantMsgId)
+                    _coachUiState.value = CoachUiState.Error("The AI Coach returned an empty response. Please try again.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI Coach generation timed out", e)
+                if (accumulated.isNotBlank()) {
+                    upsertAssistantMessage(assistantMsgId, accumulated.toString().trim(), isStreaming = false)
+                }
+                _coachUiState.value = CoachUiState.Error(
+                    "Request timed out after 60 seconds. Check your connection and try again."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Firebase AI Coach failed", e)
+                removeAssistantMessage(assistantMsgId)
+                _coachUiState.value = CoachUiState.Error(
+                    e.localizedMessage ?: "Unable to reach the AI Coach right now."
+                )
+            }
+        }
+    }
+
+    private fun upsertAssistantMessage(id: String, text: String, isStreaming: Boolean) {
+        val current = _coachMessages.value
+        val existingIdx = current.indexOfFirst { it.id == id }
+        val updated = CoachMessage(id = id, isUser = false, text = text, isStreaming = isStreaming)
+        _coachMessages.value = if (existingIdx >= 0) {
+            current.toMutableList().apply { set(existingIdx, updated) }
+        } else {
+            current + updated
+        }
+    }
+
+    private fun removeAssistantMessage(id: String) {
+        _coachMessages.value = _coachMessages.value.filterNot { it.id == id }
+    }
+
     private companion object {
+        const val TAG = "BudgetViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val AI_TIMEOUT_MILLIS = 60_000L
     }
 }

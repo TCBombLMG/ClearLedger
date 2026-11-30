@@ -26,13 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -50,7 +49,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,11 +70,9 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.CategoryColor
 import com.example.data.model.CategoryIcon
-import com.example.data.model.UiState
+import com.example.data.model.KnownBankPresets
 import com.example.data.parser.FormatUtils
 import com.example.data.parser.ParsedBankPayment
-import com.example.data.remote.PlaidEnvironment
-import com.example.data.remote.PlaidInstitution
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.CategoryBudgetProgress
@@ -297,8 +294,8 @@ fun AddOrEditCategorySheet(
                     limitInput = it
                     errorText = null
                 },
-                label = { Text("Monthly Limit (USD)") },
-                prefix = { Text("$") },
+                label = { Text("Monthly Limit (GBP)") },
+                prefix = { Text("£") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier
@@ -403,10 +400,10 @@ fun AddOrEditCategorySheet(
                 Button(
                     onClick = {
                         val trimmed = name.trim()
-                        val cents = FormatUtils.parseDollarsToCents(limitInput)
+                        val cents = FormatUtils.parseCurrencyToCents(limitInput)
                         when {
                             trimmed.isEmpty() -> errorText = "Enter a category name"
-                            cents == null -> errorText = "Enter a valid monthly budget greater than $0"
+                            cents == null -> errorText = "Enter a valid monthly budget greater than £0"
                             else -> onSave(trimmed, cents, selectedIcon, selectedColor)
                         }
                     },
@@ -498,7 +495,7 @@ fun AddOrEditTransactionSheet(
                     errorText = null
                 },
                 label = { Text("Merchant / Payee") },
-                placeholder = { Text("e.g., Trader Joe's, City Electric") },
+                placeholder = { Text("e.g., Tesco, Pret A Manger, Octopus Energy") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -513,8 +510,8 @@ fun AddOrEditTransactionSheet(
                     amountInput = it
                     errorText = null
                 },
-                label = { Text("Payment Amount (USD)") },
-                prefix = { Text("$") },
+                label = { Text("Payment Amount (GBP)") },
+                prefix = { Text("£") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier
@@ -604,10 +601,10 @@ fun AddOrEditTransactionSheet(
                 Button(
                     onClick = {
                         val trimmed = merchant.trim()
-                        val cents = FormatUtils.parseDollarsToCents(amountInput)
+                        val cents = FormatUtils.parseCurrencyToCents(amountInput)
                         when {
                             trimmed.isEmpty() -> errorText = "Enter a merchant or payee name"
-                            cents == null -> errorText = "Enter a valid payment amount greater than $0"
+                            cents == null -> errorText = "Enter a valid payment amount greater than £0"
                             selectedCategoryId.isBlank() -> errorText = "Select a budget category"
                             else -> onSave(
                                 trimmed,
@@ -650,7 +647,7 @@ fun BankStatementImportSheet(
         mutableStateOf<BankAccount?>(null)
     }
     var institutionName by remember { mutableStateOf("") }
-    var accountName by remember { mutableStateOf("Checking") }
+    var accountName by remember { mutableStateOf("Current Account") }
     var accountMask by remember { mutableStateOf("") }
     var accountType by remember { mutableStateOf(AccountType.CHECKING) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -764,7 +761,7 @@ fun BankStatementImportSheet(
                         errorText = null
                     },
                     label = { Text("Bank / Card Name") },
-                    placeholder = { Text("e.g., Chase, Capital One, Monzo") },
+                    placeholder = { Text("e.g., Monzo, Starling, Barclays, HSBC UK") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -836,7 +833,7 @@ fun BankStatementImportSheet(
                             onConfirmImport(
                                 selectedExistingAccount,
                                 institutionName.trim(),
-                                accountName.trim().ifBlank { "Checking" },
+                                accountName.trim().ifBlank { "Current Account" },
                                 accountMask.trim(),
                                 accountType
                             )
@@ -854,21 +851,234 @@ fun BankStatementImportSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PlaidLinkSheet(
-    institutionsState: UiState<List<PlaidInstitution>>?,
+fun LinkBankAlertsSheet(
     isBusy: Boolean,
-    onSearch: (query: String, environment: PlaidEnvironment) -> Unit,
-    onSelectInstitution: (institution: PlaidInstitution, environment: PlaidEnvironment) -> Unit,
+    onConfirmLink: (
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType,
+        packageFilter: String?
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedEnv by remember { mutableStateOf(PlaidEnvironment.SANDBOX) }
+    var institutionName by remember { mutableStateOf("") }
+    var accountName by remember { mutableStateOf("Primary Card") }
+    var accountMask by remember { mutableStateOf("") }
+    var accountType by remember { mutableStateOf(AccountType.CHECKING) }
+    var packageFilter by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(selectedEnv) {
-        onSearch(searchQuery, selectedEnv)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 32.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Link Live Bank Alerts",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Pick your bank or wallet app below. ClearLedger reads payment notifications directly on your phone with zero external fees.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Popular Banks & Wallets",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                KnownBankPresets.presets.forEach { preset ->
+                    val selected = institutionName.equals(preset.institutionName, ignoreCase = true)
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            institutionName = preset.institutionName
+                            accountType = preset.defaultAccountType
+                            accountName = preset.defaultAccountType.label
+                            packageFilter = preset.packageIds.firstOrNull()
+                            errorText = null
+                        },
+                        label = { Text(preset.institutionName) },
+                        leadingIcon = if (selected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            OutlinedTextField(
+                value = institutionName,
+                onValueChange = {
+                    if (it.length <= 80) institutionName = it
+                    packageFilter = null
+                    errorText = null
+                },
+                label = { Text("Bank or Wallet Name") },
+                placeholder = { Text("e.g., Monzo, Barclays, Nationwide") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("link_bank_name_input")
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = accountName,
+                    onValueChange = { if (it.length <= 80) accountName = it },
+                    label = { Text("Account Label") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = accountMask,
+                    onValueChange = { input ->
+                        accountMask = input.filter { it.isDigit() }.take(4)
+                    },
+                    label = { Text("Last 4") },
+                    placeholder = { Text("4821") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(104.dp)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AccountType.entries.forEach { type ->
+                    FilterChip(
+                        selected = accountType == type,
+                        onClick = { accountType = type },
+                        label = { Text(type.label) }
+                    )
+                }
+            }
+
+            if (errorText != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = errorText.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        val trimmed = institutionName.trim()
+                        if (trimmed.isEmpty()) {
+                            errorText = "Select or enter your bank or wallet name."
+                        } else {
+                            onConfirmLink(
+                                trimmed,
+                                accountName.trim().ifBlank { accountType.label },
+                                accountMask.trim(),
+                                accountType,
+                                packageFilter
+                            )
+                        }
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("confirm_link_bank_alerts_button")
+                ) {
+                    Text("Link Alerts")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun PasteOrShareAlertSheet(
+    initialText: String,
+    existingAccounts: List<BankAccount>,
+    onParseAlertText: (String) -> List<ParsedBankPayment>,
+    onDismiss: () -> Unit,
+    onConfirmQueue: (
+        parsedPayments: List<ParsedBankPayment>,
+        existingAccount: BankAccount?,
+        institutionName: String,
+        accountName: String,
+        accountMask: String,
+        accountType: AccountType
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val clipboardManager = LocalClipboardManager.current
+
+    var rawText by remember(initialText) { mutableStateOf(initialText) }
+    var selectedExistingAccount by remember(existingAccounts) {
+        mutableStateOf(existingAccounts.firstOrNull())
+    }
+    var institutionName by remember { mutableStateOf("") }
+    var accountMask by remember { mutableStateOf("") }
+    var accountType by remember { mutableStateOf(AccountType.CHECKING) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val parsedPreview = remember(rawText) {
+        if (rawText.isBlank()) emptyList() else onParseAlertText(rawText)
     }
 
     ModalBottomSheet(
@@ -888,145 +1098,210 @@ fun PlaidLinkSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Link Bank via Plaid",
+                    text = "Read Bank Alert Text",
                     style = MaterialTheme.typography.headlineSmall
                 )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.minimumInteractiveComponentSize()
+                TextButton(
+                    onClick = {
+                        val clip = clipboardManager.getText()?.text
+                        if (!clip.isNullOrBlank()) {
+                            rawText = clip
+                            errorText = null
+                        }
+                    }
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close")
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlaidEnvironment.entries.forEach { env ->
-                    FilterChip(
-                        selected = selectedEnv == env,
-                        onClick = { selectedEnv = env },
-                        label = { Text(env.label) }
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Paste")
                 }
             }
+
+            Text(
+                text = "Paste a bank SMS, email receipt, or notification (or share directly from your bank app) to extract payments locally.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Spacer(Modifier.height(12.dp))
 
             OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("Search Bank or Credit Union") },
-                placeholder = { Text("e.g., Chase, Bank of America, Citi") },
-                singleLine = true,
-                trailingIcon = {
-                    IconButton(onClick = { onSearch(searchQuery, selectedEnv) }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search institutions")
-                    }
+                value = rawText,
+                onValueChange = {
+                    rawText = it
+                    errorText = null
                 },
-                modifier = Modifier.fillMaxWidth()
+                label = { Text("Bank alert or statement text") },
+                placeholder = { Text("e.g., Monzo: You spent £18.45 at PRET A MANGER on card ending in 4821") },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("paste_alert_text_input")
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
 
-            when (institutionsState) {
-                null, UiState.Loading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-                is UiState.Error -> {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "Open Banking Setup Required",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = institutionsState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            TextButton(onClick = { onSearch(searchQuery, selectedEnv) }) {
-                                Text("Retry Connection")
-                            }
-                        }
-                    }
-                }
-                is UiState.Success -> {
-                    if (institutionsState.data.isEmpty()) {
+            if (parsedPreview.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "No matching banks found. Try another search term.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = if (parsedPreview.size == 1) "1 payment detected" else "${parsedPreview.size} payments detected",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                    } else {
-                        institutionsState.data.take(12).forEach { institution ->
-                            Card(
-                                onClick = {
-                                    if (!isBusy) {
-                                        onSelectInstitution(institution, selectedEnv)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                )
+                        Spacer(Modifier.height(6.dp))
+                        parsedPreview.take(4).forEach { payment ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AccountBalance,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = institution.name,
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                        Text(
-                                            text = institution.institutionId,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        text = "Link",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
+                                Text(
+                                    text = payment.merchant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = FormatUtils.formatCents(payment.amountCents),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             }
                         }
                     }
+                }
+            } else if (rawText.isNotBlank()) {
+                Text(
+                    text = "Include an amount (like £24.50) and merchant name so ClearLedger can read it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (existingAccounts.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Assign to Bank Account",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedExistingAccount == null,
+                        onClick = { selectedExistingAccount = null },
+                        label = { Text("New Bank") }
+                    )
+                    existingAccounts.forEach { acc ->
+                        FilterChip(
+                            selected = selectedExistingAccount?.id == acc.id,
+                            onClick = { selectedExistingAccount = acc },
+                            label = { Text(acc.displayLabel) }
+                        )
+                    }
+                }
+            }
+
+            if (selectedExistingAccount == null) {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = institutionName,
+                        onValueChange = {
+                            if (it.length <= 80) institutionName = it
+                            errorText = null
+                        },
+                        label = { Text("Bank Name") },
+                        placeholder = { Text("Monzo") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = accountMask,
+                        onValueChange = { input ->
+                            accountMask = input.filter { it.isDigit() }.take(4)
+                        },
+                        label = { Text("Last 4") },
+                        placeholder = { Text("4821") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(104.dp)
+                    )
+                }
+            }
+
+            if (errorText != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = errorText.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        when {
+                            parsedPreview.isEmpty() -> {
+                                errorText = "No payment amount and merchant could be read from that text."
+                            }
+                            selectedExistingAccount == null && institutionName.trim().isEmpty() -> {
+                                onConfirmQueue(
+                                    parsedPreview,
+                                    null,
+                                    "Bank Alert",
+                                    accountType.label,
+                                    parsedPreview.firstOrNull()?.cardMask ?: accountMask.trim(),
+                                    accountType
+                                )
+                            }
+                            else -> {
+                                onConfirmQueue(
+                                    parsedPreview,
+                                    selectedExistingAccount,
+                                    institutionName.trim(),
+                                    accountType.label,
+                                    accountMask.trim(),
+                                    accountType
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("confirm_paste_alerts_button")
+                ) {
+                    Text("Queue Payments")
                 }
             }
         }
