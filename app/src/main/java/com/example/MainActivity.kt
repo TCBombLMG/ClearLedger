@@ -74,7 +74,6 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.BudgetTransaction
 import com.example.data.model.UiState
 import com.example.data.repository.BudgetRepository
-import com.example.security.configureAppCheck
 import com.example.ui.components.AddOrEditCategorySheet
 import com.example.ui.components.AddOrEditTransactionSheet
 import com.example.ui.components.BudgetResetSettingSheet
@@ -130,7 +129,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         extractSharedText(intent)?.let { sharedIntentTextState.value = it }
         setContent {
@@ -187,10 +185,10 @@ fun ClearLedgerMainShell(
     val isBusy by budgetViewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by budgetViewModel.statusBanner.collectAsStateWithLifecycle()
     val coachMessages by budgetViewModel.coachMessages.collectAsStateWithLifecycle()
-    val coachUiState by budgetViewModel.coachUiState.collectAsStateWithLifecycle()
-    val shareAnonymizedTotals by budgetViewModel.shareAnonymizedTotals.collectAsStateWithLifecycle()
 
     val categories = (categoriesState as? UiState.Success)?.data.orEmpty()
+    val bankAccountsCount = (bankAccountsState as? UiState.Success)?.data?.size ?: 0
+    val totalTransactionsCount = (transactionsState as? UiState.Success)?.data?.size ?: 0
     val categoriesMap = remember(categories) { categories.associateBy { it.id } }
     val pendingCount = (pendingPaymentsState as? UiState.Success)?.data?.size ?: 0
 
@@ -259,7 +257,7 @@ fun ClearLedgerMainShell(
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = "On-device",
+                                    text = "Offline • Local",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
@@ -446,11 +444,12 @@ fun ClearLedgerMainShell(
                             MainTab.COACH -> CoachScreen(
                                 overviewState = overviewState,
                                 messages = coachMessages,
-                                coachState = coachUiState,
-                                shareAnonymizedTotals = shareAnonymizedTotals,
-                                onToggleShareTotals = budgetViewModel::setShareAnonymizedTotals,
+                                localCategoryCount = categories.size,
+                                localTransactionCount = totalTransactionsCount,
+                                localBankCount = bankAccountsCount,
                                 onAskQuestion = budgetViewModel::askBudgetCoach,
-                                onClearConversation = budgetViewModel::clearCoachConversation
+                                onClearConversation = budgetViewModel::clearCoachConversation,
+                                onEraseAllLocalData = budgetViewModel::eraseAllLocalData
                             )
                         }
                     }

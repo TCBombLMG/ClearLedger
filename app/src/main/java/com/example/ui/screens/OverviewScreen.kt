@@ -174,12 +174,12 @@ fun OverviewScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Private AI Saving Coach",
+                                    text = "On-Device Saving Insights",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                                 Text(
-                                    text = "Ask how to save or reduce spending with zero personal data shared",
+                                    text = "Analyze spending & simulate savings offline — nothing leaves your phone",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                                 )

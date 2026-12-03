@@ -19,33 +19,41 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,21 +61,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ai.BudgetCoachSanitizer
+import com.example.ai.LocalBudgetAnalyzer
+import com.example.data.model.CategoryColor
 import com.example.data.model.UiState
+import com.example.data.parser.FormatUtils
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.viewmodel.BudgetOverview
 import com.example.ui.viewmodel.CoachMessage
-import com.example.ui.viewmodel.CoachUiState
 
-private val SuggestedCoachQuestions = listOf(
-    "How do I save more this month?",
-    "How do I reduce spending?",
-    "Where am I closest to overspending?",
-    "Suggest a realistic weekly UK saving goal"
+private val SuggestedLocalQuestions = listOf(
+    "How do I save more this cycle?",
+    "Where can I reduce spending?",
+    "Am I on track or over budget?",
+    "What's my daily safe spend?"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -75,31 +85,32 @@ private val SuggestedCoachQuestions = listOf(
 fun CoachScreen(
     overviewState: UiState<BudgetOverview>,
     messages: List<CoachMessage>,
-    coachState: CoachUiState,
-    shareAnonymizedTotals: Boolean,
-    onToggleShareTotals: (Boolean) -> Unit,
+    localCategoryCount: Int,
+    localTransactionCount: Int,
+    localBankCount: Int,
     onAskQuestion: (String) -> Unit,
     onClearConversation: () -> Unit,
+    onEraseAllLocalData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var questionInput by remember { mutableStateOf("") }
-    var showDataPreview by remember { mutableStateOf(false) }
+    var showDataDetails by remember { mutableStateOf(false) }
+    var showEraseDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val overview = (overviewState as? UiState.Success)?.data
-    val anonymizedSummary = remember(overview, shareAnonymizedTotals) {
-        if (shareAnonymizedTotals) {
-            BudgetCoachSanitizer.buildAnonymizedBudgetSummary(overview)
-        } else {
-            "Strict Question-Only Mode: 0 budget figures or category names are shared."
-        }
+    val localReport = remember(overview) { LocalBudgetAnalyzer.buildReport(overview) }
+    val activeCategories = remember(overview) {
+        overview?.categoryProgress?.filter { it.spentCents > 0L }.orEmpty()
     }
-
-    val isGenerating = coachState is CoachUiState.Loading || coachState is CoachUiState.Streaming
+    var selectedSimulatorCategoryId by remember(activeCategories) {
+        mutableStateOf(activeCategories.firstOrNull()?.category?.id)
+    }
+    var cutPercent by remember { mutableIntStateOf(20) }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex + 1)
+            listState.animateScrollToItem(messages.lastIndex + 2)
         }
     }
 
@@ -113,15 +124,31 @@ fun CoachScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                PrivacyShieldCard(
-                    shareAnonymizedTotals = shareAnonymizedTotals,
-                    showDataPreview = showDataPreview,
-                    anonymizedPreview = anonymizedSummary,
+                OnDevicePrivacyVaultCard(
+                    categoryCount = localCategoryCount,
+                    transactionCount = localTransactionCount,
+                    pendingCount = overview?.pendingPaymentsCount ?: 0,
+                    bankCount = localBankCount,
+                    showDetails = showDataDetails,
                     hasMessages = messages.isNotEmpty(),
-                    onToggleShareTotals = onToggleShareTotals,
-                    onTogglePreview = { showDataPreview = !showDataPreview },
-                    onClearConversation = onClearConversation
+                    onToggleDetails = { showDataDetails = !showDataDetails },
+                    onClearConversation = onClearConversation,
+                    onRequestErase = { showEraseDialog = true }
                 )
+            }
+
+            if (activeCategories.isNotEmpty()) {
+                item {
+                    LocalSavingSimulatorCard(
+                        activeCategories = activeCategories,
+                        selectedCategoryId = selectedSimulatorCategoryId ?: activeCategories.first().category.id,
+                        cutPercent = cutPercent,
+                        dailySafeSpendCents = localReport.dailySafeSpendCents,
+                        daysUntilReset = overview?.daysUntilReset,
+                        onSelectCategory = { selectedSimulatorCategoryId = it },
+                        onSelectPercent = { cutPercent = it }
+                    )
+                }
             }
 
             if (messages.isEmpty()) {
@@ -136,7 +163,7 @@ fun CoachScreen(
                         Column(modifier = Modifier.padding(18.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    imageVector = Icons.Rounded.AutoGraph,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
@@ -157,11 +184,9 @@ fun CoachScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                SuggestedCoachQuestions.forEach { prompt ->
+                                SuggestedLocalQuestions.forEach { prompt ->
                                     AssistChip(
-                                        onClick = {
-                                            if (!isGenerating) onAskQuestion(prompt)
-                                        },
+                                        onClick = { onAskQuestion(prompt) },
                                         label = { Text(prompt) }
                                     )
                                 }
@@ -172,56 +197,6 @@ fun CoachScreen(
             } else {
                 items(messages, key = { it.id }) { msg ->
                     CoachMessageBubble(message = msg)
-                }
-            }
-
-            if (coachState is CoachUiState.Loading) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Thinking privately from your anonymized totals...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            if (coachState is CoachUiState.Error) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PrivacyTip,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = coachState.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -238,13 +213,13 @@ fun CoachScreen(
             OutlinedTextField(
                 value = questionInput,
                 onValueChange = { if (it.length <= 500) questionInput = it },
-                placeholder = { Text("Ask how to save or reduce spending...") },
+                placeholder = { Text("Ask offline: how do I save or cut spending?") },
                 maxLines = 3,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
                     onSend = {
                         val trimmed = questionInput.trim()
-                        if (trimmed.isNotEmpty() && !isGenerating) {
+                        if (trimmed.isNotEmpty()) {
                             questionInput = ""
                             onAskQuestion(trimmed)
                         }
@@ -257,39 +232,73 @@ fun CoachScreen(
             FilledIconButton(
                 onClick = {
                     val trimmed = questionInput.trim()
-                    if (trimmed.isNotEmpty() && !isGenerating) {
+                    if (trimmed.isNotEmpty()) {
                         questionInput = ""
                         onAskQuestion(trimmed)
                     }
                 },
-                enabled = questionInput.trim().isNotEmpty() && !isGenerating,
+                enabled = questionInput.trim().isNotEmpty(),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("coach_send_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "Ask Private AI Coach"
+                    contentDescription = "Run offline budget analysis"
                 )
             }
         }
     }
+
+    if (showEraseDialog) {
+        AlertDialog(
+            onDismissRequest = { showEraseDialog = false },
+            title = { Text("Erase all local data?") },
+            text = {
+                Text(
+                    "This permanently deletes all categories, payments, pending bank alerts, linked accounts, and preferences stored on this device. Nothing is backed up to any server."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEraseDialog = false
+                        onEraseAllLocalData()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.testTag("confirm_erase_local_data_button")
+                ) {
+                    Text("Erase Everything")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEraseDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PrivacyShieldCard(
-    shareAnonymizedTotals: Boolean,
-    showDataPreview: Boolean,
-    anonymizedPreview: String,
+private fun OnDevicePrivacyVaultCard(
+    categoryCount: Int,
+    transactionCount: Int,
+    pendingCount: Int,
+    bankCount: Int,
+    showDetails: Boolean,
     hasMessages: Boolean,
-    onToggleShareTotals: (Boolean) -> Unit,
-    onTogglePreview: () -> Unit,
-    onClearConversation: () -> Unit
+    onToggleDetails: () -> Unit,
+    onClearConversation: () -> Unit,
+    onRequestErase: () -> Unit
 ) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -323,7 +332,7 @@ private fun PrivacyShieldCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = "Clear chat",
+                            contentDescription = "Clear analysis",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(4.dp))
@@ -334,64 +343,186 @@ private fun PrivacyShieldCard(
 
             Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Include anonymized category totals",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        text = if (shareAnonymizedTotals) {
-                            "Only £ totals per category; never merchants, banks, or card digits"
-                        } else {
-                            "Zero-figure mode: sends your question only"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Switch(
-                    checked = shareAnonymizedTotals,
-                    onCheckedChange = onToggleShareTotals,
-                    modifier = Modifier.testTag("coach_privacy_totals_switch")
-                )
+                PrivacyGuaranteePill(icon = Icons.Rounded.CloudOff, label = "No Internet Permission")
+                PrivacyGuaranteePill(icon = Icons.Rounded.PhoneAndroid, label = "On-Device SQLite")
+                PrivacyGuaranteePill(icon = Icons.Rounded.Lock, label = "Cloud Backup Off")
             }
 
+            Spacer(Modifier.height(6.dp))
+
             TextButton(
-                onClick = onTogglePreview,
+                onClick = onToggleDetails,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                 modifier = Modifier.testTag("toggle_privacy_preview_button")
             ) {
                 Icon(
-                    imageVector = if (showDataPreview) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = if (showDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(4.dp))
-                Text(if (showDataPreview) "Hide exact data shared" else "Inspect exact data shared")
+                Text(if (showDetails) "Hide local storage controls" else "Manage on-device storage")
             }
 
-            AnimatedVisibility(visible = showDataPreview) {
+            AnimatedVisibility(visible = showDetails) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp)
                 ) {
-                    Text(
-                        text = anonymizedPreview,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(12.dp)
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "Stored only in local app storage: $categoryCount categories • $transactionCount payments • $pendingCount pending alerts • $bankCount linked banks.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onRequestErase,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("erase_local_data_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Erase All Local Data")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyGuaranteePill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LocalSavingSimulatorCard(
+    activeCategories: List<com.example.ui.viewmodel.CategoryBudgetProgress>,
+    selectedCategoryId: String,
+    cutPercent: Int,
+    dailySafeSpendCents: Long?,
+    daysUntilReset: Int?,
+    onSelectCategory: (String) -> Unit,
+    onSelectPercent: (Int) -> Unit
+) {
+    val selected = activeCategories.firstOrNull { it.category.id == selectedCategoryId }
+        ?: activeCategories.first()
+    val (monthlySaved, yearlySaved) = LocalBudgetAnalyzer.simulateCutbackCents(
+        categorySpentCents = selected.spentCents,
+        percentCut = cutPercent
+    )
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Savings,
+                    contentDescription = null,
+                    tint = CategoryColor.EMERALD.accent
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Local Saving Simulator",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+            if (dailySafeSpendCents != null && daysUntilReset != null && dailySafeSpendCents >= 0L) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Safe daily pace: ${FormatUtils.formatCents(dailySafeSpendCents)}/day for the next $daysUntilReset day(s).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                activeCategories.take(5).forEach { item ->
+                    FilterChip(
+                        selected = item.category.id == selected.category.id,
+                        onClick = { onSelectCategory(item.category.id) },
+                        label = { Text(item.category.name) }
                     )
                 }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(10, 20, 30).forEach { pct ->
+                    FilterChip(
+                        selected = cutPercent == pct,
+                        onClick = { onSelectPercent(pct) },
+                        label = { Text("-$pct%") }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = CategoryColor.EMERALD.container.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Cutting ${selected.category.name} (${FormatUtils.formatCents(selected.spentCents)}) by $cutPercent% saves ${FormatUtils.formatCents(monthlySaved)}/cycle (${FormatUtils.formatCents(yearlySaved)}/year).",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = CategoryColor.EMERALD.accent,
+                    modifier = Modifier.padding(12.dp)
+                )
             }
         }
     }
@@ -414,7 +545,7 @@ private fun CoachMessageBubble(message: CoachMessage) {
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(
-                    text = if (message.isUser) "You" else "ClearLedger Coach",
+                    text = if (message.isUser) "You" else "On-Device Insights",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (message.isUser) {
                         MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)

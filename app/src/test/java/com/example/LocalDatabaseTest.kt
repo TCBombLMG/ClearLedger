@@ -95,6 +95,18 @@ class LocalDatabaseTest {
         override suspend fun deleteTransaction(id: String) {
             transactions.value = transactions.value.filterNot { it.id == id }
         }
+        override suspend fun deleteAllTransactions() {
+            transactions.value = emptyList()
+        }
+        override suspend fun deleteAllPendingPayments() {
+            pendingPayments.value = emptyList()
+        }
+        override suspend fun deleteAllBankAccounts() {
+            bankAccounts.value = emptyList()
+        }
+        override suspend fun deleteAllCategories() {
+            categories.value = emptyList()
+        }
     }
 
     @Test
@@ -219,5 +231,37 @@ class LocalDatabaseTest {
         assertEquals(1, txns.size)
         assertEquals(PaymentDirection.INCOMING, txns.first().resolvedDirection)
         assertEquals(250000L, txns.first().amountCents)
+    }
+
+    @Test
+    fun `eraseAllLocalData wipes categories banks pending payments and transactions`() = runTest {
+        val repository = BudgetRepository(dao = FakeClearLedgerDao())
+        repository.addStarterCategories(emptySet()).getOrThrow()
+        val categories = repository.observeCategories().first()
+        repository.linkNotificationBankAccount(
+            institutionName = "Lloyds Bank",
+            accountName = "Club Lloyds",
+            accountMask = "9901",
+            accountType = AccountType.CHECKING,
+            packageFilter = "com.grppl.android.shell.CMBlloydsTSB73"
+        ).getOrThrow()
+        repository.addManualTransaction(
+            merchant = "Sainsbury's",
+            amountCents = 3250L,
+            transactionDateMillis = 1_700_000_000_000L,
+            categoryId = categories.first().id,
+            note = null
+        ).getOrThrow()
+
+        assertEquals(true, repository.observeCategories().first().isNotEmpty())
+        assertEquals(1, repository.observeBankAccounts().first().size)
+        assertEquals(1, repository.observeTransactions().first().size)
+
+        repository.eraseAllLocalData().getOrThrow()
+
+        assertEquals(0, repository.observeCategories().first().size)
+        assertEquals(0, repository.observeBankAccounts().first().size)
+        assertEquals(0, repository.observePendingPayments().first().size)
+        assertEquals(0, repository.observeTransactions().first().size)
     }
 }

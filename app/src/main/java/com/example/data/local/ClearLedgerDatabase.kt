@@ -229,6 +229,26 @@ interface ClearLedgerDao {
         insertTransactions(items.map { it.second })
         items.forEach { (pendingId, _) -> deletePendingPayment(pendingId) }
     }
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAllTransactions()
+
+    @Query("DELETE FROM pending_payments")
+    suspend fun deleteAllPendingPayments()
+
+    @Query("DELETE FROM bank_accounts")
+    suspend fun deleteAllBankAccounts()
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAllCategories()
+
+    @Transaction
+    suspend fun clearAllLocalData() {
+        deleteAllTransactions()
+        deleteAllPendingPayments()
+        deleteAllBankAccounts()
+        deleteAllCategories()
+    }
 }
 
 @Database(

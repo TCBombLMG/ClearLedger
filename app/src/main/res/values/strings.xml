@@ -5,7 +5,7 @@
     <string name="nav_bank_sync">Bank Sync</string>
     <string name="nav_categories">Categories</string>
     <string name="nav_activity">Activity</string>
-    <string name="nav_coach">Coach</string>
+    <string name="nav_coach">Insights</string>
     <string name="action_add_payment">Add Payment</string>
     <string name="action_retry">Retry</string>
     <string name="action_save">Save</string>
@@ -30,8 +30,8 @@
     <string name="categories_add_starter">Add Starter Categories</string>
     <string name="categories_new">New Category</string>
     <string name="activity_search_hint">Search merchant or note</string>
-    <string name="coach_privacy_title">Zero-Collection Private AI</string>
-    <string name="coach_privacy_subtitle">Nothing is stored in the cloud. Bank names, merchants &amp; card digits never leave your phone.</string>
-    <string name="coach_prompt_header">Ask your budgeting coach</string>
-    <string name="coach_prompt_subtitle">Get practical UK saving &amp; spending-reduction ideas using only anonymized category totals (or turn totals off above).</string>
+    <string name="coach_privacy_title">100% On-Device Privacy</string>
+    <string name="coach_privacy_subtitle">All budgets, payments &amp; bank alerts stay on this phone. Zero internet permissions, Google or server pings, or cloud backups.</string>
+    <string name="coach_prompt_header">Ask your offline budget advisor</string>
+    <string name="coach_prompt_subtitle">Get saving ideas, daily safe-spend pace, and cutback calculations computed straight from your local ledger.</string>
 </resources>

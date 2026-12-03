@@ -419,6 +419,10 @@ class BudgetRepository(
         dao.deleteBankAccount(accountId)
     }
 
+    suspend fun eraseAllLocalData(): Result<Unit> = runCatchingResult {
+        dao.clearAllLocalData()
+    }
+
     private suspend fun queueParsedPayments(
         bankAccountId: String,
         bankAccountLabel: String,

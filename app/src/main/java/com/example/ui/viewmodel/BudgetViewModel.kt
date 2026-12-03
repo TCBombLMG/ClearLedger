@@ -1,9 +1,9 @@
 package com.example.ui.viewmodel
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.BudgetCoachSanitizer
+import com.example.ai.LocalBudgetAnalyzer
 import com.example.data.local.BudgetPreferencesSource
 import com.example.data.local.InMemoryBudgetPreferences
 import com.example.data.model.AccountType
@@ -21,11 +21,7 @@ import com.example.data.parser.BankStatementParser
 import com.example.data.parser.FormatUtils
 import com.example.data.parser.ParsedBankPayment
 import com.example.data.repository.BudgetRepository
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -36,7 +32,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 data class CategoryBudgetProgress(
@@ -88,20 +83,6 @@ class BudgetViewModel(
     private val repository: BudgetRepository,
     private val preferencesSource: BudgetPreferencesSource = InMemoryBudgetPreferences()
 ) : ViewModel() {
-
-    private val coachModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            systemInstruction = content {
-                text(
-                    "You are ClearLedger's privacy-first UK personal budgeting coach. " +
-                        "Respond concisely in UK English using GBP (£). " +
-                        "Never ask the user for personal details, bank account numbers, sort codes, card digits, or merchant statements. " +
-                        "Give practical, actionable tips to save money and reduce spending based only on the anonymized category totals provided (or general UK money-saving strategies if no totals are shared)."
-                )
-            }
-        )
-    }
 
     val budgetResetDay: StateFlow<Int> = preferencesSource.budgetResetDay
         .map { BudgetCycleUtils.clampResetDay(it) }
@@ -601,97 +582,46 @@ class BudgetViewModel(
         _coachUiState.value = CoachUiState.Idle
     }
 
+    fun eraseAllLocalData() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.eraseAllLocalData()
+            runCatching { preferencesSource.setBudgetResetDay(BudgetCycleUtils.DEFAULT_RESET_DAY) }
+            _selectedCycleOffset.value = 0
+            clearCoachConversation()
+            _isBusy.value = false
+            _statusBanner.value = result.fold(
+                onSuccess = { "All local budgets, payments, and bank links erased from this device" },
+                onFailure = { it.localizedMessage ?: "Failed to erase local data" }
+            )
+        }
+    }
+
     fun askBudgetCoach(rawQuestion: String) {
         val sanitizedQuestion = BudgetCoachSanitizer.redactSensitiveDetails(rawQuestion)
         if (sanitizedQuestion.isBlank()) return
-        if (_coachUiState.value is CoachUiState.Loading || _coachUiState.value is CoachUiState.Streaming) {
-            return
-        }
 
         val currentOverview = (overviewState.value as? UiState.Success)?.data
-        val contextSummary = if (_shareAnonymizedTotals.value) {
-            BudgetCoachSanitizer.buildAnonymizedBudgetSummary(currentOverview)
-        } else {
-            "User chose Strict Question-Only Mode: no spending or budget figures shared."
-        }
-
         val userMessage = CoachMessage(
             id = UUID.randomUUID().toString(),
             isUser = true,
             text = sanitizedQuestion
         )
-        val assistantMsgId = UUID.randomUUID().toString()
-        _coachMessages.value = _coachMessages.value + userMessage
-        _coachUiState.value = CoachUiState.Loading
-
-        val prompt = """
-            Anonymized Local Budget Context:
-            $contextSummary
-
-            User Question:
-            $sanitizedQuestion
-        """.trimIndent()
-
-        viewModelScope.launch {
-            val accumulated = StringBuilder()
-            try {
-                withTimeout(AI_TIMEOUT_MILLIS) {
-                    coachModel.generateContentStream(prompt).collect { chunk ->
-                        val chunkText = chunk.text.orEmpty()
-                        if (chunkText.isNotEmpty()) {
-                            accumulated.append(chunkText)
-                            val partial = accumulated.toString()
-                            _coachUiState.value = CoachUiState.Streaming(partial)
-                            upsertAssistantMessage(assistantMsgId, partial, isStreaming = true)
-                        }
-                    }
-                }
-                val finalResponse = accumulated.toString().trim()
-                if (finalResponse.isNotEmpty()) {
-                    upsertAssistantMessage(assistantMsgId, finalResponse, isStreaming = false)
-                    _coachUiState.value = CoachUiState.Success(finalResponse)
-                } else {
-                    removeAssistantMessage(assistantMsgId)
-                    _coachUiState.value = CoachUiState.Error("The AI Coach returned an empty response. Please try again.")
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "AI Coach generation timed out", e)
-                if (accumulated.isNotBlank()) {
-                    upsertAssistantMessage(assistantMsgId, accumulated.toString().trim(), isStreaming = false)
-                }
-                _coachUiState.value = CoachUiState.Error(
-                    "Request timed out after 60 seconds. Check your connection and try again."
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Firebase AI Coach failed", e)
-                removeAssistantMessage(assistantMsgId)
-                _coachUiState.value = CoachUiState.Error(
-                    e.localizedMessage ?: "Unable to reach the AI Coach right now."
-                )
-            }
-        }
-    }
-
-    private fun upsertAssistantMessage(id: String, text: String, isStreaming: Boolean) {
-        val current = _coachMessages.value
-        val existingIdx = current.indexOfFirst { it.id == id }
-        val updated = CoachMessage(id = id, isUser = false, text = text, isStreaming = isStreaming)
-        _coachMessages.value = if (existingIdx >= 0) {
-            current.toMutableList().apply { set(existingIdx, updated) }
-        } else {
-            current + updated
-        }
-    }
-
-    private fun removeAssistantMessage(id: String) {
-        _coachMessages.value = _coachMessages.value.filterNot { it.id == id }
+        val localAnswer = LocalBudgetAnalyzer.answerLocally(
+            overview = currentOverview,
+            rawQuestion = sanitizedQuestion
+        )
+        val assistantMessage = CoachMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = false,
+            text = localAnswer,
+            isStreaming = false
+        )
+        _coachMessages.value = _coachMessages.value + userMessage + assistantMessage
+        _coachUiState.value = CoachUiState.Success(localAnswer)
     }
 
     private companion object {
-        const val TAG = "BudgetViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
-        const val AI_TIMEOUT_MILLIS = 60_000L
     }
 }
